@@ -26,6 +26,7 @@ func TestPayloads(t *testing.T) {
 		{NewSingleActionCard("title", "body", "go", "url"), `{"msgtype":"actionCard","actionCard":{"title":"title","text":"body","singleTitle":"go","singleURL":"url","hideAvatar":"0","btnOrientation":"1"}}`},
 		{multi, `{"msgtype":"actionCard","actionCard":{"title":"title","text":"body","btns":[{"title":"go","actionURL":"url"}],"hideAvatar":"0","btnOrientation":"0"}}`},
 		{NewFeedCard([]FeedLink{{Title: "go", MessageURL: "url", PicURL: "pic"}}), `{"msgtype":"feedCard","feedCard":{"links":[{"title":"go","messageURL":"url","picURL":"pic"}]}}`},
+		{NewText("hi"), `{"msgtype":"text","text":{"content":"hi"}}`},
 	} {
 		data, err := tc.msg.Payload()
 		if err != nil {
@@ -41,6 +42,27 @@ func TestPayloads(t *testing.T) {
 		if !reflect.DeepEqual(got, want) {
 			t.Errorf("%T payload = %s, want %s", tc.msg, data, tc.want)
 		}
+	}
+}
+
+func TestActionCardMentions(t *testing.T) {
+	card := NewSingleActionCard("title", "body", "go", "url")
+	card.At = At{UserIDs: []string{"u1"}, All: true}
+	data, err := card.Payload()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got struct {
+		At struct {
+			UserIDs []string `json:"atUserIds"`
+			All     bool     `json:"isAtAll"`
+		} `json:"at"`
+	}
+	if err := json.Unmarshal(data, &got); err != nil {
+		t.Fatal(err)
+	}
+	if len(got.At.UserIDs) != 1 || !got.At.All {
+		t.Fatalf("action card at = %+v, payload = %s", got.At, data)
 	}
 }
 

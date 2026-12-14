@@ -16,15 +16,19 @@ type Message interface {
 type At struct {
 	Mobiles []string `json:"atMobiles,omitempty"`
 	UserIDs []string `json:"atUserIds,omitempty"`
-	All     bool     `json:"isAtAll,omitempty"`
+	All     bool     `json:"isAtAll,omitzero"`
 }
 
-func payload(kind string, body any, at *At) ([]byte, error) {
+func (a At) empty() bool {
+	return len(a.Mobiles) == 0 && len(a.UserIDs) == 0 && !a.All
+}
+
+func payload(kind string, body any, at At) ([]byte, error) {
 	msg := map[string]any{"msgtype": kind, kind: body}
-	if at != nil {
+	if !at.empty() {
 		msg["at"] = at
 	}
-	return json.Marshal(msg, json.Deterministic(true))
+	return json.Marshal(msg)
 }
 
 type Text struct {
@@ -40,7 +44,7 @@ func (m *Text) Payload() ([]byte, error) {
 	if m == nil || m.Content == "" {
 		return nil, fmt.Errorf("%w: text requires content", ErrInvalidMessage)
 	}
-	return payload("text", map[string]string{"content": m.Content}, &m.At)
+	return payload("text", map[string]string{"content": m.Content}, m.At)
 }
 
 type Markdown struct {
@@ -57,7 +61,7 @@ func (m *Markdown) Payload() ([]byte, error) {
 	if m == nil || m.Title == "" || m.Text == "" {
 		return nil, fmt.Errorf("%w: markdown requires title and text", ErrInvalidMessage)
 	}
-	return payload("markdown", map[string]string{"title": m.Title, "text": m.Text}, &m.At)
+	return payload("markdown", map[string]string{"title": m.Title, "text": m.Text}, m.At)
 }
 
 type Link struct {
@@ -80,7 +84,7 @@ func (m *Link) Payload() ([]byte, error) {
 		"text":       m.Text,
 		"messageUrl": m.MessageURL,
 		"picUrl":     m.PicURL,
-	}, nil)
+	}, At{})
 }
 
 type ActionCardButton struct {
@@ -95,6 +99,7 @@ type ActionCard struct {
 	SingleURL      string
 	Buttons        []ActionCardButton
 	ButtonVertical bool
+	At             At
 }
 
 func NewSingleActionCard(title, text, singleTitle, singleURL string) *ActionCard {
@@ -135,7 +140,7 @@ func (m *ActionCard) Payload() ([]byte, error) {
 		}
 		card["btns"] = m.Buttons
 	}
-	return payload("actionCard", card, nil)
+	return payload("actionCard", card, m.At)
 }
 
 type FeedLink struct {
@@ -156,5 +161,5 @@ func (m *FeedCard) Payload() ([]byte, error) {
 	if m == nil || len(m.Links) == 0 {
 		return nil, fmt.Errorf("%w: feed card requires links", ErrInvalidMessage)
 	}
-	return payload("feedCard", map[string][]FeedLink{"links": m.Links}, nil)
+	return payload("feedCard", map[string][]FeedLink{"links": m.Links}, At{})
 }
