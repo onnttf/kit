@@ -3,30 +3,43 @@ package dingtalk
 import (
 	"encoding/json/v2"
 	"errors"
-	"io"
-	"net/http"
-	"net/http/httptest"
-	"strings"
+	"reflect"
 	"testing"
 )
 
 func TestPayloads(t *testing.T) {
-	messages := []Message{
-		NewText("text"),
-		NewMarkdown("title", "text"),
-		NewLink("title", "text", "https://example.com"),
-		NewSingleActionCard("title", "text", "go", "https://example.com"),
-		NewMultiActionCard("title", "text", []ActionCardButton{{Title: "go", ActionURL: "https://example.com"}}),
-		NewFeedCard([]FeedLink{{Title: "go", MessageURL: "https://example.com", PicURL: "https://example.com/a.png"}}),
-	}
-	for _, msg := range messages {
-		data, err := msg.Payload()
+	text := NewText("你好")
+	text.At = At{Mobiles: []string{"138"}, UserIDs: []string{"u1"}, All: true}
+	markdown := NewMarkdown("title", "body")
+	markdown.At.All = true
+	link := NewLink("title", "body", "url")
+	link.PicURL = "pic"
+	multi := NewMultiActionCard("title", "body", []ActionCardButton{{Title: "go", ActionURL: "url"}})
+	multi.ButtonVertical = true
+	for _, tc := range []struct {
+		msg  Message
+		want string
+	}{
+		{text, `{"msgtype":"text","text":{"content":"你好"},"at":{"atMobiles":["138"],"atUserIds":["u1"],"isAtAll":true}}`},
+		{link, `{"msgtype":"link","link":{"title":"title","text":"body","messageUrl":"url","picUrl":"pic"}}`},
+		{markdown, `{"msgtype":"markdown","markdown":{"title":"title","text":"body"},"at":{"isAtAll":true}}`},
+		{NewSingleActionCard("title", "body", "go", "url"), `{"msgtype":"actionCard","actionCard":{"title":"title","text":"body","singleTitle":"go","singleURL":"url","hideAvatar":"0","btnOrientation":"1"}}`},
+		{multi, `{"msgtype":"actionCard","actionCard":{"title":"title","text":"body","btns":[{"title":"go","actionURL":"url"}],"hideAvatar":"0","btnOrientation":"0"}}`},
+		{NewFeedCard([]FeedLink{{Title: "go", MessageURL: "url", PicURL: "pic"}}), `{"msgtype":"feedCard","feedCard":{"links":[{"title":"go","messageURL":"url","picURL":"pic"}]}}`},
+	} {
+		data, err := tc.msg.Payload()
 		if err != nil {
-			t.Fatalf("%T Payload() error = %v", msg, err)
+			t.Fatal(err)
 		}
-		var probe map[string]any
-		if err := json.Unmarshal(data, &probe); err != nil || probe["msgtype"] == nil {
-			t.Fatalf("%T payload = %s, error = %v", msg, data, err)
+		var got, want map[string]any
+		if err := json.Unmarshal(data, &got); err != nil {
+			t.Fatal(err)
+		}
+		if err := json.Unmarshal([]byte(tc.want), &want); err != nil {
+			t.Fatal(err)
+		}
+		if !reflect.DeepEqual(got, want) {
+			t.Errorf("%T payload = %s, want %s", tc.msg, data, tc.want)
 		}
 	}
 }
@@ -47,24 +60,12 @@ func TestPayloadValidationErrors(t *testing.T) {
 		{name: "nil typed link", message: (*Link)(nil)},
 		{name: "nil typed action card", message: (*ActionCard)(nil)},
 		{name: "nil typed feed card", message: (*FeedCard)(nil)},
-		{
-			name: "empty action card title",
-			message: NewSingleActionCard(
-				"",
-				"text",
-				"go",
-				"https://example.com",
-			),
-		},
-		{
-			name: "empty action card text",
-			message: NewSingleActionCard(
-				"title",
-				"",
-				"go",
-				"https://example.com",
-			),
-		},
+		{"empty action card title", NewSingleActionCard("", "body", "go", "url")},
+		{"empty action card text", NewSingleActionCard("title", "", "go", "url")},
+		{"missing button URL", NewSingleActionCard("title", "body", "go", "")},
+		{"missing buttons", NewMultiActionCard("title", "body", nil)},
+		{"empty button", NewMultiActionCard("title", "body", []ActionCardButton{{}})},
+		{"mixed buttons", &ActionCard{Title: "title", Text: "body", SingleTitle: "go", SingleURL: "url", Buttons: []ActionCardButton{{Title: "go", ActionURL: "url"}}}},
 		{name: "empty feed card", message: NewFeedCard(nil)},
 	}
 	for _, tt := range tests {
@@ -74,41 +75,6 @@ func TestPayloadValidationErrors(t *testing.T) {
 				t.Fatalf("Payload() error = %v", err)
 			}
 		})
-	}
-}
-
-func TestPayloadFields(t *testing.T) {
-	text := NewText("hello")
-	text.At = At{Mobiles: []string{"138"}, UserIDs: []string{"u1"}, All: true}
-	data, err := text.Payload()
-	if err != nil {
-		t.Fatalf("Text Payload() error = %v", err)
-	}
-	var got map[string]any
-	if err := json.Unmarshal(data, &got); err != nil {
-		t.Fatalf("Unmarshal(text) error = %v", err)
-	}
-	if got["msgtype"] != "text" || got["at"] == nil {
-		t.Fatalf("text payload = %s", data)
-	}
-
-	card := NewMultiActionCard(
-		"title",
-		"text",
-		[]ActionCardButton{{Title: "go", ActionURL: "https://example.com"}},
-	)
-	card.ButtonVertical = true
-	data, err = card.Payload()
-	if err != nil {
-		t.Fatalf("ActionCard Payload() error = %v", err)
-	}
-	if !strings.Contains(string(data), `"btnOrientation":"0"`) {
-		t.Fatalf("vertical card payload = %s", data)
-	}
-	card.ButtonVertical = false
-	data, err = card.Payload()
-	if err != nil || !strings.Contains(string(data), `"btnOrientation":"1"`) {
-		t.Fatalf("horizontal card payload = %s, error = %v", data, err)
 	}
 }
 
@@ -129,31 +95,5 @@ func TestConstructorsCopySlices(t *testing.T) {
 	links[0].Title = "new"
 	if feed.Links[0].Title != "old" {
 		t.Fatalf("NewFeedCard did not copy links: %+v", feed.Links)
-	}
-}
-
-func TestLinkPayloadFields(t *testing.T) {
-	msg := NewLink("title", "text", "https://example.com/page")
-	msg.PicURL = "https://example.com/image.png"
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		var got struct {
-			MsgType string            `json:"msgtype"`
-			Link    map[string]string `json:"link"`
-		}
-		if err := json.UnmarshalRead(r.Body, &got); err != nil {
-			t.Errorf("decode link request: %v", err)
-			w.WriteHeader(http.StatusBadRequest)
-			return
-		}
-		if got.MsgType != "link" || len(got.Link) != 4 || got.Link["title"] != msg.Title ||
-			got.Link["text"] != msg.Text || got.Link["messageUrl"] != msg.MessageURL || got.Link["picUrl"] != msg.PicURL {
-			t.Errorf("link payload = %+v", got)
-		}
-		_, _ = io.WriteString(w, `{"errcode":0}`)
-	}))
-	defer srv.Close()
-
-	if err := New(srv.URL).Send(t.Context(), msg); err != nil {
-		t.Fatalf("Send(link) error = %v", err)
 	}
 }

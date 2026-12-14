@@ -1,7 +1,6 @@
 package tree
 
 import (
-	"cmp"
 	"fmt"
 	"slices"
 )
@@ -15,18 +14,19 @@ type Builder[T any, K comparable] struct {
 }
 
 type builderItem[T any, K comparable] struct {
-	value      T
-	parent     K
-	hasParent  bool
-	insert     int
-	hasDeleted bool
+	value     T
+	parent    K
+	hasParent bool
+	deleted   bool
 }
 
 type operation[T any, K comparable] func(*builderState[T, K]) error
 
 type builderState[T any, K comparable] struct {
-	items []builderItem[T, K]
-	key   func(T) K
+	items     []builderItem[T, K]
+	key       func(T) K
+	positions map[K]int
+	children  map[K][]K
 }
 
 func NewBuilder[T any, K comparable]() *Builder[T, K] {
@@ -50,7 +50,7 @@ func (b *Builder[T, K]) SortFunc(compare func(a, b T) int) *Builder[T, K] {
 
 func (b *Builder[T, K]) Add(items ...T) *Builder[T, K] {
 	for _, v := range items {
-		b.items = append(b.items, builderItem[T, K]{value: v, insert: len(b.items)})
+		b.items = append(b.items, builderItem[T, K]{value: v})
 	}
 	return b
 }
@@ -81,8 +81,8 @@ func (b *Builder[T, K]) Validate() []error {
 			errs = append(errs, err)
 		}
 	}
-	_, buildErrs := buildTree(state.items, b.keyFunc, b.compare)
-	return append(errs, buildErrs...)
+	_, _, validationErrs := state.validate()
+	return append(errs, validationErrs...)
 }
 
 func (b *Builder[T, K]) Clone() *Builder[T, K] {
@@ -105,24 +105,31 @@ func (b *Builder[T, K]) Build() (*Tree[T, K], error) {
 			return nil, err
 		}
 	}
-	tree, errs := buildTree(state.items, b.keyFunc, b.compare)
+	keys, items, errs := state.validate()
 	if len(errs) > 0 {
 		return nil, errs[0]
 	}
-	return tree, nil
+	return buildTree(keys, items, b.compare), nil
 }
 
 func (b *Builder[T, K]) state() builderState[T, K] {
 	items := slices.Clone(b.items)
-	for i := range items {
-		if items[i].hasParent || b.parentFunc == nil {
-			continue
+	if b.parentFunc != nil {
+		for i := range items {
+			items[i].parent, items[i].hasParent = b.parentFunc(items[i].value)
 		}
-		parent, ok := b.parentFunc(items[i].value)
-		items[i].parent = parent
-		items[i].hasParent = ok
 	}
-	return builderState[T, K]{items: items, key: b.keyFunc}
+	state := builderState[T, K]{items: items, key: b.keyFunc}
+	if len(b.ops) > 1 {
+		state.positions = make(map[K]int, len(items))
+		for i := range items {
+			state.positions[b.keyFunc(items[i].value)] = i
+		}
+		if len(state.positions) != len(items) {
+			state.positions = nil
+		}
+	}
+	return state
 }
 
 func updateOperation[T any, K comparable](key K, fn func(*T)) operation[T, K] {
@@ -135,6 +142,15 @@ func updateOperation[T any, K comparable](key K, fn func(*T)) operation[T, K] {
 			return fmt.Errorf("%w: key=%v", ErrKeyNotFound, key)
 		}
 		fn(&state.items[idx].value)
+		if next := state.key(state.items[idx].value); next != key {
+			state.children = nil
+			if _, duplicate := state.positions[next]; duplicate {
+				state.positions = nil
+			} else if state.positions != nil {
+				delete(state.positions, key)
+				state.positions[next] = idx
+			}
+		}
 		return nil
 	}
 }
@@ -145,22 +161,29 @@ func removeOperation[T any, K comparable](key K) operation[T, K] {
 			return fmt.Errorf("%w: key=%v", ErrKeyNotFound, key)
 		}
 
-		children := state.childIndex()
+		if state.children == nil {
+			state.children = state.childIndex()
+		}
 		toRemove := make(map[K]struct{})
-		stack := slices.Clone(children[key])
+		stack := []K{key}
 		for len(stack) > 0 {
 			k := stack[len(stack)-1]
 			stack = stack[:len(stack)-1]
-			if _, ok := toRemove[k]; ok {
-				continue
+			stack = append(stack, state.children[k]...)
+			delete(state.children, k)
+			if state.positions == nil {
+				toRemove[k] = struct{}{}
+			} else if i, ok := state.positions[k]; ok {
+				state.items[i].deleted = true
+				delete(state.positions, k)
 			}
-			toRemove[k] = struct{}{}
-			stack = append(stack, children[k]...)
 		}
-		toRemove[key] = struct{}{}
+		if len(toRemove) == 0 {
+			return nil
+		}
 		for i := range state.items {
 			if _, ok := toRemove[state.key(state.items[i].value)]; ok {
-				state.items[i].hasDeleted = true
+				state.items[i].deleted = true
 			}
 		}
 		return nil
@@ -179,6 +202,7 @@ func moveOperation[T any, K comparable](key, parent K) operation[T, K] {
 		if state.index(parent) < 0 {
 			return fmt.Errorf("%w: key=%v parent=%v", ErrMissingParent, key, parent)
 		}
+		state.children = nil
 		state.items[idx].parent = parent
 		state.items[idx].hasParent = true
 		return nil
@@ -186,8 +210,14 @@ func moveOperation[T any, K comparable](key, parent K) operation[T, K] {
 }
 
 func (s *builderState[T, K]) index(key K) int {
+	if s.positions != nil {
+		if i, ok := s.positions[key]; ok {
+			return i
+		}
+		return -1
+	}
 	for i, item := range s.items {
-		if item.hasDeleted {
+		if item.deleted {
 			continue
 		}
 		if s.key(item.value) == key {
@@ -200,7 +230,7 @@ func (s *builderState[T, K]) index(key K) int {
 func (s *builderState[T, K]) childIndex() map[K][]K {
 	out := make(map[K][]K)
 	for _, item := range s.items {
-		if item.hasDeleted || !item.hasParent {
+		if item.deleted || !item.hasParent {
 			continue
 		}
 		out[item.parent] = append(out[item.parent], s.key(item.value))
@@ -208,120 +238,87 @@ func (s *builderState[T, K]) childIndex() map[K][]K {
 	return out
 }
 
-func buildTree[T any, K comparable](
-	items []builderItem[T, K],
-	keyOf func(T) K,
-	compare func(a, b T) int,
-) (*Tree[T, K], []error) {
-	nodes := make(map[K]Node[T, K], len(items))
-	order := make(map[K]int, len(items))
-	parentBy := make(map[K]K, len(items))
-	childrenBy := make(map[K][]K, len(items))
-	var parentKeys []K
-	var live []builderItem[T, K]
+func (s *builderState[T, K]) validate() ([]K, map[K]*builderItem[T, K], []error) {
+	items := make(map[K]*builderItem[T, K], len(s.items))
+	keys := make([]K, 0, len(s.items))
 	var errs []error
-
-	for _, item := range items {
-		if item.hasDeleted {
+	for i := range s.items {
+		item := &s.items[i]
+		if item.deleted {
 			continue
 		}
-		key := keyOf(item.value)
-		if _, ok := nodes[key]; ok {
+		key := s.key(item.value)
+		if key != key {
+			errs = append(errs, fmt.Errorf("%w: key=%v contains NaN", ErrInvalidInput, key))
+			continue
+		}
+		if _, ok := items[key]; ok {
 			errs = append(errs, fmt.Errorf("%w: key=%v", ErrDuplicateKey, key))
 			continue
 		}
-
-		var parent *K
-		if item.hasParent {
-			value := item.parent
-			parent = &value
+		items[key] = item
+		keys = append(keys, key)
+	}
+	for _, key := range keys {
+		if item := items[key]; item.hasParent && items[item.parent] == nil {
+			errs = append(errs, fmt.Errorf("%w: key=%v parent=%v", ErrMissingParent, key, item.parent))
 		}
-		nodes[key] = Node[T, K]{
-			Key:    key,
-			Parent: parent,
-			Value:  item.value,
-		}
-		order[key] = item.insert
-		live = append(live, item)
+	}
+	for _, key := range detectCycles(keys, items) {
+		errs = append(errs, fmt.Errorf("%w: key=%v parent=%v", ErrCycle, key, items[key].parent))
+	}
+	return keys, items, errs
+}
 
+func buildTree[T any, K comparable](keys []K, items map[K]*builderItem[T, K], compare func(a, b T) int) *Tree[T, K] {
+	var rootKeys []K
+	childrenBy := make(map[K][]K, len(keys))
+	for _, key := range keys {
+		item := items[key]
 		if item.hasParent {
-			parentKeys = append(parentKeys, key)
-			parentBy[key] = item.parent
 			childrenBy[item.parent] = append(childrenBy[item.parent], key)
+		} else {
+			rootKeys = append(rootKeys, key)
 		}
 	}
-
-	for _, key := range parentKeys {
-		parent := parentBy[key]
-		if _, ok := nodes[parent]; !ok {
-			errs = append(errs, fmt.Errorf("%w: key=%v parent=%v", ErrMissingParent, key, parent))
+	index := make(map[K]*Node[T, K], len(keys))
+	buf := make([]Node[T, K], len(keys))
+	var build func([]K, *K, int) []Node[T, K]
+	build = func(keys []K, parent *K, depth int) []Node[T, K] {
+		if compare != nil && len(keys) > 1 {
+			slices.SortStableFunc(keys, func(a, b K) int { return compare(items[a].value, items[b].value) })
 		}
-	}
-	for _, key := range detectCycles(parentKeys, parentBy) {
-		errs = append(errs, fmt.Errorf("%w: key=%v parent=%v", ErrCycle, key, parentBy[key]))
-	}
-	if len(errs) > 0 {
-		return nil, errs
-	}
-
-	var buildNode func(K) Node[T, K]
-	buildNode = func(key K) Node[T, K] {
-		node := nodes[key]
-		for _, childKey := range childrenBy[key] {
-			node.Children = append(node.Children, buildNode(childKey))
-		}
-		return node
-	}
-
-	var roots []Node[T, K]
-	for _, item := range live {
-		key := keyOf(item.value)
-		if !item.hasParent {
-			roots = append(roots, buildNode(key))
-		}
-	}
-
-	sortNodes(roots, order, compare)
-	assignDepth(roots, 0)
-	return newTree(roots), nil
-}
-
-func sortNodes[T any, K comparable](nodes []Node[T, K], order map[K]int, compare func(a, b T) int) {
-	slices.SortStableFunc(nodes, func(a, b Node[T, K]) int {
-		if compare != nil {
-			if c := compare(a.Value, b.Value); c != 0 {
-				return c
+		start := len(buf)
+		nodes := buf[:len(keys)]
+		buf = buf[len(keys):]
+		for i, key := range keys {
+			node := &nodes[i]
+			node.Key, node.Value = key, items[key].value
+			node.Parent, node.Depth = parent, depth
+			if children := childrenBy[key]; len(children) > 0 {
+				node.Children = build(children, &node.Key, depth+1)
+			} else {
+				node.Children = []Node[T, K]{}
 			}
+			index[key] = node
 		}
-		return cmp.Compare(order[a.Key], order[b.Key])
-	})
-	for i := range nodes {
-		sortNodes(nodes[i].Children, order, compare)
+		subtreeSize := start - len(buf)
+		return nodes[:len(nodes):subtreeSize]
 	}
+	return &Tree[T, K]{roots: build(rootKeys, nil, 0), index: index}
 }
 
-func assignDepth[T any, K comparable](nodes []Node[T, K], depth int) {
-	for i := range nodes {
-		nodes[i].Depth = depth
-		for j := range nodes[i].Children {
-			parent := nodes[i].Key
-			nodes[i].Children[j].Parent = &parent
-		}
-		assignDepth(nodes[i].Children, depth+1)
-	}
-}
-
-func detectCycles[K comparable](parentKeys []K, parentBy map[K]K) []K {
+func detectCycles[T any, K comparable](keys []K, items map[K]*builderItem[T, K]) []K {
 	const (
 		unvisited = iota
 		visiting
 		visited
 	)
 
-	states := make(map[K]uint8, len(parentBy))
+	states := make(map[K]uint8, len(keys))
 	var cycles []K
 	var path []K
-	for _, key := range parentKeys {
+	for _, key := range keys {
 		if states[key] != unvisited {
 			continue
 		}
@@ -329,13 +326,13 @@ func detectCycles[K comparable](parentKeys []K, parentBy map[K]K) []K {
 		path = path[:0]
 		cur := key
 		for states[cur] == unvisited {
-			parent, ok := parentBy[cur]
-			if !ok {
+			item := items[cur]
+			if item == nil || !item.hasParent {
 				break
 			}
 			states[cur] = visiting
 			path = append(path, cur)
-			cur = parent
+			cur = item.parent
 		}
 		if states[cur] == visiting {
 			cycles = append(cycles, cur)

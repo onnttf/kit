@@ -5,19 +5,16 @@ import "errors"
 var ErrNilCallback = errors.New("slicex: callback is nil")
 
 func Unique[S ~[]E, E comparable](s S) S {
-	seen := make(map[E]struct{}, len(s))
-	out := make(S, 0, len(s))
-	for _, v := range s {
-		if _, ok := seen[v]; ok {
-			continue
-		}
-		seen[v] = struct{}{}
-		out = append(out, v)
-	}
-	return out
+	return Union(s)
 }
 
 func Diff[S ~[]E, E comparable](a, b S) S {
+	if len(a) == 0 {
+		return S{}
+	}
+	if len(b) == 0 {
+		return append(S{}, a...)
+	}
 	exclude := make(map[E]struct{}, len(b))
 	for _, v := range b {
 		exclude[v] = struct{}{}
@@ -33,6 +30,9 @@ func Diff[S ~[]E, E comparable](a, b S) S {
 }
 
 func Intersect[S ~[]E, E comparable](a, b S) S {
+	if len(a) == 0 || len(b) == 0 {
+		return S{}
+	}
 	inB := make(map[E]struct{}, len(b))
 	for _, v := range b {
 		inB[v] = struct{}{}
@@ -43,6 +43,9 @@ func Intersect[S ~[]E, E comparable](a, b S) S {
 		if _, ok := inB[v]; ok {
 			out = append(out, v)
 			delete(inB, v)
+			if len(inB) == 0 {
+				break
+			}
 		}
 	}
 	return out

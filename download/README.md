@@ -14,6 +14,11 @@ the connection pool of `http.DefaultTransport`. Headers, timeouts and size
 limits remain local to each client. Use `WithHTTPClient` with a dedicated
 transport when you need a separate pool.
 
+Both `Bytes` and `File` reject a `Content-Length` above the configured limit
+before reading the body. They also enforce the limit while
+reading, including when the response omits the header. Both paths return
+an error matching `ErrTooLarge`.
+
 ## Verification
 
 Use local HTTP endpoints and temporary files. Check responses at and above

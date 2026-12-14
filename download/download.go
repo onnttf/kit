@@ -104,11 +104,12 @@ func (c *Client) Bytes(ctx context.Context, rawURL string) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	defer func() {
-		_ = resp.Body.Close()
-	}()
+	defer func() { _ = resp.Body.Close() }()
 
 	var buf bytes.Buffer
+	if resp.ContentLength > 0 {
+		buf.Grow(int(min(resp.ContentLength, 1<<20)) + bytes.MinRead)
+	}
 	if err := copyLimited(&buf, resp.Body, c.maxBytes); err != nil {
 		return nil, fmt.Errorf("download: read response: %w", err)
 	}
@@ -131,9 +132,7 @@ func (c *Client) File(ctx context.Context, rawURL, path string) (err error) {
 	if err != nil {
 		return err
 	}
-	defer func() {
-		_ = resp.Body.Close()
-	}()
+	defer func() { _ = resp.Body.Close() }()
 
 	dir := filepath.Dir(path)
 	if err := os.MkdirAll(dir, 0o755); err != nil {
@@ -147,23 +146,18 @@ func (c *Client) File(ctx context.Context, rawURL, path string) (err error) {
 	tmpPath := tmp.Name()
 	defer func() {
 		removeErr := os.Remove(tmpPath)
-		if err == nil && removeErr != nil && !errors.Is(removeErr, fs.ErrNotExist) {
-			err = fmt.Errorf("download: remove temp file: path=%q: %w", tmpPath, removeErr)
+		if removeErr != nil && !errors.Is(removeErr, fs.ErrNotExist) {
+			err = errors.Join(err, fmt.Errorf("download: remove temp file: %w", removeErr))
 		}
 	}()
 
-	if err := copyLimited(tmp, resp.Body, c.maxBytes); err != nil {
-		closeErr := tmp.Close()
-		if closeErr != nil {
-			return errors.Join(
-				fmt.Errorf("download: write temp file: path=%q: %w", path, err),
-				fmt.Errorf("download: close temp file: path=%q: %w", path, closeErr),
-			)
-		}
-		return fmt.Errorf("download: write temp file: path=%q: %w", path, err)
+	writeErr := copyLimited(tmp, resp.Body, c.maxBytes)
+	closeErr := tmp.Close()
+	if writeErr != nil {
+		return fmt.Errorf("download: write temp file: path=%q: %w", path, errors.Join(writeErr, closeErr))
 	}
-	if err := tmp.Close(); err != nil {
-		return fmt.Errorf("download: close temp file: path=%q: %w", path, err)
+	if closeErr != nil {
+		return fmt.Errorf("download: close temp file: path=%q: %w", path, closeErr)
 	}
 
 	if c.overwrite {
@@ -191,39 +185,37 @@ func (c *Client) open(ctx context.Context, rawURL string) (*http.Response, error
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	if err := validateURL(rawURL); err != nil {
-		return nil, err
-	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, rawURL, nil)
 	if err != nil {
-		return nil, fmt.Errorf("download: create request: %w", err)
-	}
-	for key, values := range c.headers {
-		for _, value := range values {
-			req.Header.Add(key, value)
+		if u, ok := err.(*url.Error); ok {
+			u.URL = ""
 		}
+		return nil, fmt.Errorf("%w%.0w", ErrInvalidURL, err)
 	}
+	if req.URL.Hostname() == "" {
+		return nil, fmt.Errorf("%w: missing host", ErrInvalidURL)
+	}
+	if req.URL.Scheme != "http" && req.URL.Scheme != "https" {
+		return nil, fmt.Errorf("%w: scheme=%q", ErrInvalidURL, req.URL.Scheme)
+	}
+	req.Header = c.headers.Clone()
 	resp, err := c.httpClient.Do(req)
 	if err != nil {
-		return nil, fmt.Errorf("download: send request: %w", err)
+		if u, ok := err.(*url.Error); ok {
+			u.URL = ""
+		}
+		return nil, fmt.Errorf("download: send request failed%.0w", err)
 	}
 	if resp.StatusCode < http.StatusOK || resp.StatusCode >= http.StatusMultipleChoices {
 		_, _ = io.CopyN(io.Discard, resp.Body, min(c.maxBytes, 4<<10))
 		_ = resp.Body.Close()
 		return nil, fmt.Errorf("%w: status=%d", ErrUnexpectedStatus, resp.StatusCode)
 	}
+	if resp.ContentLength > c.maxBytes {
+		_ = resp.Body.Close()
+		return nil, fmt.Errorf("%w: limit_bytes=%d", ErrTooLarge, c.maxBytes)
+	}
 	return resp, nil
-}
-
-func validateURL(rawURL string) error {
-	u, err := url.ParseRequestURI(rawURL)
-	if err != nil || u.Scheme == "" || u.Host == "" {
-		return fmt.Errorf("%w: url=%q", ErrInvalidURL, rawURL)
-	}
-	if u.Scheme != "http" && u.Scheme != "https" {
-		return fmt.Errorf("%w: scheme=%q", ErrInvalidURL, u.Scheme)
-	}
-	return nil
 }
 
 func copyLimited(dst io.Writer, src io.Reader, maxBytes int64) error {

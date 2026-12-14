@@ -85,8 +85,8 @@ func (s *Sheet) Scan(fn func(index int, row []string) error) (err error) {
 		return fmt.Errorf("excel: scan rows: %w", err)
 	}
 	defer func() {
-		if closeErr := rows.Close(); err == nil && closeErr != nil {
-			err = fmt.Errorf("excel: close rows: %w", closeErr)
+		if closeErr := rows.Close(); closeErr != nil {
+			err = errors.Join(err, fmt.Errorf("excel: close rows: %w", closeErr))
 		}
 	}()
 

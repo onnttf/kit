@@ -2,12 +2,12 @@ package excel
 
 import (
 	"cmp"
+	"errors"
 	"fmt"
 	"reflect"
 	"slices"
 	"strconv"
 	"strings"
-	"sync"
 
 	"github.com/xuri/excelize/v2"
 )
@@ -17,17 +17,9 @@ const (
 	maxColumnNumber = 16384
 )
 
-var structCache sync.Map
-
 type fieldInfo struct {
 	index  int
 	column int
-}
-
-type structInfo struct {
-	typ    reflect.Type
-	ptr    bool
-	fields []fieldInfo
 }
 
 func Read[T any](path, sheet string) (result []T, err error) {
@@ -36,81 +28,50 @@ func Read[T any](path, sheet string) (result []T, err error) {
 		return nil, err
 	}
 	defer func() {
-		if closeErr := wb.Close(); err == nil && closeErr != nil {
-			err = closeErr
+		if closeErr := wb.Close(); closeErr != nil {
+			err = errors.Join(err, closeErr)
 		}
 	}()
 	return Decode[T](wb.Sheet(sheet))
 }
 
 func Decode[T any](s *Sheet) ([]T, error) {
-	var out []T
-	if err := s.Scan(func(index int, row []string) error {
-		v, err := decodeRow[T](row)
-		if err != nil {
-			return fmt.Errorf("excel: decode row: sheet=%q row=%d: %w", s.name, index, err)
-		}
-		out = append(out, v)
-		return nil
-	}); err != nil {
-		return nil, err
-	}
-	return out, nil
-}
-
-func decodeRow[T any](row []string) (T, error) {
-	info, err := getStructInfo[T]()
-	if err != nil {
-		var zero T
-		return zero, err
-	}
-	v := reflect.New(info.typ).Elem()
-
-	for _, f := range info.fields {
-		if f.column >= len(row) {
-			break
-		}
-		if err := setField(v.Field(f.index), row[f.column]); err != nil {
-			name, _ := excelize.ColumnNumberToName(f.column + 1)
-			var zero T
-			return zero, fmt.Errorf("%w: column=%q: %w", ErrDecode, name, err)
-		}
-	}
-
-	var result T
-	dst := reflect.ValueOf(&result).Elem()
-	if info.ptr {
-		dst.Set(v.Addr())
-		return result, nil
-	}
-	dst.Set(v)
-	return result, nil
-}
-
-func getStructInfo[T any]() (structInfo, error) {
 	typ := reflect.TypeFor[T]()
 	ptr := typ.Kind() == reflect.Pointer
 	if ptr {
 		typ = typ.Elem()
 	}
 	if typ.Kind() != reflect.Struct {
-		return structInfo{}, fmt.Errorf("%w: target is not a struct", ErrInvalidInput)
+		return nil, fmt.Errorf("%w: target is not a struct", ErrInvalidInput)
 	}
-
-	if cached, ok := structCache.Load(typ); ok {
-		info := cached.(structInfo)
-		info.ptr = ptr
-		return info, nil
-	}
-
 	fields, err := buildFieldIndex(typ)
 	if err != nil {
-		return structInfo{}, err
+		return nil, err
 	}
-	info := structInfo{typ: typ, fields: fields}
-	structCache.Store(typ, info)
-	info.ptr = ptr
-	return info, nil
+	var out []T
+	var zero T
+	err = s.Scan(func(index int, row []string) error {
+		out = append(out, zero)
+		v := reflect.ValueOf(&out[len(out)-1]).Elem()
+		if ptr {
+			v.Set(reflect.New(typ))
+			v = v.Elem()
+		}
+		for _, field := range fields {
+			if field.column >= len(row) {
+				break
+			}
+			if err := setField(v.Field(field.index), row[field.column]); err != nil {
+				name, _ := excelize.ColumnNumberToName(field.column + 1)
+				return fmt.Errorf("%w: sheet=%q row=%d column=%q: %w", ErrDecode, s.name, index, name, err)
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
 }
 
 func buildFieldIndex(typ reflect.Type) ([]fieldInfo, error) {
@@ -122,7 +83,7 @@ func buildFieldIndex(typ reflect.Type) ([]fieldInfo, error) {
 		if tag == "" || tag == "-" {
 			continue
 		}
-		if field.PkgPath != "" {
+		if !field.IsExported() {
 			return nil, fmt.Errorf("%w: field=%q", ErrInvalidInput, field.Name)
 		}
 		number, err := excelize.ColumnNameToNumber(strings.TrimSpace(tag))
@@ -144,16 +105,9 @@ func buildFieldIndex(typ reflect.Type) ([]fieldInfo, error) {
 }
 
 func setField(v reflect.Value, s string) error {
-	if !v.CanSet() {
-		return fmt.Errorf("%w: field is not settable", ErrInvalidInput)
-	}
 	if s == "" {
 		return nil
 	}
-	return parseValue(v, s)
-}
-
-func parseValue(v reflect.Value, s string) error {
 	switch v.Kind() {
 	case reflect.String:
 		v.SetString(s)

@@ -3,13 +3,13 @@ package download
 import (
 	"context"
 	"errors"
-	"fmt"
 	"io"
 	"io/fs"
 	"math"
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -74,18 +74,6 @@ func TestFile(t *testing.T) {
 	}
 }
 
-func TestClientReuseAndStatus(t *testing.T) {
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		http.Error(w, "no", http.StatusTeapot)
-	}))
-	defer srv.Close()
-
-	client := New(WithTimeout(time.Second))
-	if _, err := client.Bytes(t.Context(), srv.URL); !errors.Is(err, ErrUnexpectedStatus) {
-		t.Fatalf("Bytes(status) error = %v", err)
-	}
-}
-
 func TestBytesDefaultOptionsAndInvalidURLs(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		_, _ = w.Write([]byte("ok"))
@@ -104,7 +92,7 @@ func TestBytesDefaultOptionsAndInvalidURLs(t *testing.T) {
 		t.Fatalf("Bytes() = %q", got)
 	}
 
-	for _, rawURL := range []string{"", "://bad", "mailto:a@example.com", "http://"} {
+	for _, rawURL := range []string{"", "://bad", "mailto:a@example.com", "http://", "http://:80/path"} {
 		t.Run(rawURL, func(t *testing.T) {
 			_, err := Bytes(t.Context(), rawURL)
 			if !errors.Is(err, ErrInvalidURL) {
@@ -125,40 +113,27 @@ func TestBytesStatusAndRequestFailure(t *testing.T) {
 
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
-	if _, err := Bytes(ctx, "https://example.com"); err == nil || !strings.Contains(err.Error(), "download: send request") {
+	if _, err := Bytes(ctx, srv.URL+"?token=private-token"); !errors.Is(err, context.Canceled) || strings.Contains(err.Error(), "private-token") {
 		t.Fatalf("Bytes(canceled) error = %v", err)
 	}
 }
 
-func TestBytesAllowsExactlyMaxBytes(t *testing.T) {
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		_, _ = w.Write([]byte("abc"))
-	}))
-	defer srv.Close()
-
-	got, err := Bytes(t.Context(), srv.URL, WithMaxBytes(3))
-	if err != nil {
-		t.Fatalf("Bytes(exact max) error = %v", err)
-	}
-	if string(got) != "abc" {
-		t.Fatalf("Bytes(exact max) = %q", got)
-	}
-}
-
-func TestBytesAllowsLargestMaxBytes(t *testing.T) {
+func TestBytesAllowsSizeLimit(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		_, _ = io.WriteString(w, "payload")
+		_, _ = io.WriteString(w, "abc")
 	}))
 	defer srv.Close()
-
-	got, err := Bytes(t.Context(), srv.URL, WithMaxBytes(math.MaxInt64))
-	if err != nil || string(got) != "payload" {
-		t.Fatalf("Bytes(MaxInt64) = %q, %v", got, err)
+	for _, limit := range []int64{3, math.MaxInt64} {
+		got, err := Bytes(t.Context(), srv.URL, WithMaxBytes(limit))
+		if err != nil || string(got) != "abc" {
+			t.Fatalf("limit %d: got %q, %v", limit, got, err)
+		}
 	}
 }
 
 func TestFileFailedOverwritePreservesOriginal(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.(http.Flusher).Flush()
 		_, _ = io.WriteString(w, "new!")
 	}))
 	defer srv.Close()
@@ -185,22 +160,6 @@ func TestFileFailedOverwritePreservesOriginal(t *testing.T) {
 	data, err = os.ReadFile(path)
 	if err != nil || string(data) != "new!" {
 		t.Fatalf("replacement file = %q, %v", data, err)
-	}
-}
-
-func TestNewCreatesIndependentClients(t *testing.T) {
-	first := New()
-	second := New()
-	if first.httpClient == second.httpClient {
-		t.Fatal("clients share an http.Client")
-	}
-
-	configured := New(WithTimeout(time.Second))
-	if configured.httpClient == second.httpClient {
-		t.Fatal("WithTimeout reused the default client")
-	}
-	if configured.httpClient.Timeout != time.Second || second.httpClient.Timeout != defaultTimeout {
-		t.Fatalf("timeouts = %v and %v, want %v and %v", configured.httpClient.Timeout, second.httpClient.Timeout, time.Second, defaultTimeout)
 	}
 }
 
@@ -262,32 +221,25 @@ func TestFileOverwriteDoesNotReplaceDirectory(t *testing.T) {
 }
 
 func TestCustomHTTPClientAndTimeout(t *testing.T) {
-	transport := roundTripFunc(func(req *http.Request) (*http.Response, error) {
-		if req.URL.Host != "example.com" {
-			return nil, fmt.Errorf("unexpected host %s", req.URL.Host)
+	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/slow" {
+			<-r.Context().Done()
+			return
 		}
-		return &http.Response{
-			StatusCode: http.StatusOK,
-			Status:     "200 OK",
-			Header:     make(http.Header),
-			Body:       io.NopCloser(strings.NewReader("custom")),
-			Request:    req,
-		}, nil
-	})
-	client := New(WithHTTPClient(&http.Client{Transport: transport}), WithTimeout(time.Second))
-	got, err := client.Bytes(t.Context(), "https://example.com/file")
-	if err != nil {
-		t.Fatalf("Bytes(custom client) error = %v", err)
+		_, _ = io.WriteString(w, "ok")
+	}))
+	defer server.Close()
+	httpClient := server.Client()
+	client := New(WithHTTPClient(httpClient), WithTimeout(100*time.Millisecond))
+	if _, err := client.Bytes(t.Context(), server.URL+"/slow"); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("timeout: %v", err)
 	}
-	if string(got) != "custom" {
-		t.Fatalf("Bytes(custom client) = %q", got)
+	if httpClient.Timeout != 0 {
+		t.Fatal("changed caller's timeout")
 	}
-}
-
-type roundTripFunc func(*http.Request) (*http.Response, error)
-
-func (fn roundTripFunc) RoundTrip(req *http.Request) (*http.Response, error) {
-	return fn(req)
+	if got, err := client.Bytes(t.Context(), server.URL); err != nil || string(got) != "ok" {
+		t.Fatalf("after timeout: %q, %v", got, err)
+	}
 }
 
 func TestDefaultConnectionReuse(t *testing.T) {
@@ -312,5 +264,38 @@ func TestDefaultConnectionReuse(t *testing.T) {
 	}
 	if got := opened.Load(); got != 1 {
 		t.Fatalf("opened %d connections, want 1", got)
+	}
+}
+
+func TestInvalidURLPreservesCause(t *testing.T) {
+	_, err := Bytes(t.Context(), "http://bad host/?token=private-token")
+	var cause *url.Error
+	if !errors.Is(err, ErrInvalidURL) || !errors.As(err, &cause) || strings.Contains(err.Error(), "private-token") {
+		t.Fatal("expected a sanitized invalid URL error with the parse cause")
+	}
+}
+
+func TestSizeLimitWithoutContentLength(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.(http.Flusher).Flush()
+		_, _ = io.WriteString(w, "abc")
+	}))
+	defer srv.Close()
+	if _, err := Bytes(t.Context(), srv.URL, WithMaxBytes(2)); !errors.Is(err, ErrTooLarge) {
+		t.Fatalf("above limit: %v", err)
+	}
+	if got, err := Bytes(t.Context(), srv.URL, WithMaxBytes(3)); err != nil || string(got) != "abc" {
+		t.Fatalf("at limit: %q, %v", got, err)
+	}
+}
+
+func TestOversizedHeaderRejectedBeforeReading(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Length", "999999999")
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer server.Close()
+	if _, err := Bytes(t.Context(), server.URL, WithMaxBytes(1024)); !errors.Is(err, ErrTooLarge) {
+		t.Fatalf("oversized header: %v", err)
 	}
 }

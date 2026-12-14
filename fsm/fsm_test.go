@@ -111,6 +111,7 @@ func TestMachineConcurrentApplySingleWinner(t *testing.T) {
 	errs := make(chan error, 20)
 	for range 20 {
 		wg.Go(func() {
+			_ = m.Transitions()
 			_, err := m.Apply("go")
 			errs <- err
 		})

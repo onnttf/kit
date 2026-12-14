@@ -10,7 +10,7 @@ func TestSetOperations(t *testing.T) {
 	if got := Unique([]int{1, 2, 1, 3, 2}); !reflect.DeepEqual(got, []int{1, 2, 3}) {
 		t.Fatalf("Unique() = %v", got)
 	}
-	if got := Diff([]int{1, 2, 3}, []int{2}); !reflect.DeepEqual(got, []int{1, 3}) {
+	if got := Diff([]int{1, 2, 1, 3}, []int{2}); !reflect.DeepEqual(got, []int{1, 1, 3}) {
 		t.Fatalf("Diff() = %v", got)
 	}
 	if got := Intersect([]int{1, 2, 2, 3}, []int{2, 3}); !reflect.DeepEqual(got, []int{2, 3}) {
@@ -55,7 +55,6 @@ func TestCallbacks(t *testing.T) {
 	if !reflect.DeepEqual(m, map[int]string{1: "a", 2: "bb"}) {
 		t.Fatalf("ToMap() = %v", m)
 	}
-
 }
 
 func TestNilCallbacks(t *testing.T) {
@@ -146,9 +145,28 @@ func FuzzSetOperationsInvariants(f *testing.F) {
 	})
 }
 
-func TestNilCallbacksErrorsAreSentinel(t *testing.T) {
-	_, err := GroupBy[int, int]([]int{1}, nil)
-	if !errors.Is(err, ErrNilCallback) {
-		t.Fatalf("GroupBy nil error = %v", err)
+func TestPartitionOrderAndAppend(t *testing.T) {
+	input := namedInts{1, 2, 3, 4, 5}
+	calls := 0
+	yes, no, err := Partition(input, func(v int) bool { calls++; return v%2 == 0 })
+	if err != nil || calls != len(input) || !reflect.DeepEqual(yes, namedInts{2, 4}) || !reflect.DeepEqual(no, namedInts{1, 3, 5}) {
+		t.Fatalf("partition = %v, %v, %v", yes, no, err)
+	}
+	yes = append(yes, 6)
+	no[0] = 7
+	if yes[2] != 6 || input[0] != 1 {
+		t.Fatal("partition slices overlap")
+	}
+}
+
+func TestDiffWithoutExclusionsCopiesInput(t *testing.T) {
+	input := []int{1, 1, 2}
+	got := Diff(input, nil)
+	if !reflect.DeepEqual(got, input) {
+		t.Fatalf("Diff() = %v", got)
+	}
+	got[0] = 99
+	if input[0] != 1 {
+		t.Fatal("Diff shares storage with its input")
 	}
 }

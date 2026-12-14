@@ -2,6 +2,7 @@ package tree
 
 import (
 	"errors"
+	"math"
 	"slices"
 	"strings"
 	"testing"
@@ -235,4 +236,107 @@ func testBuilder() *Builder[item, int] {
 			item{ID: 3, Parent: 1, Name: "child a", Sort: 1},
 			item{ID: 4, Parent: 2, Name: "leaf", Sort: 1},
 		)
+}
+
+func TestStableSiblingOrderAndDepth(t *testing.T) {
+	tr, err := NewBuilder[item, int]().
+		KeyBy(func(v item) int { return v.ID }).
+		ParentBy(func(v item) (int, bool) { return v.Parent, v.Parent != 0 }).
+		SortFunc(func(a, b item) int { return a.Sort - b.Sort }).
+		Add(item{ID: 3, Parent: 1}, item{ID: 2, Parent: 1}, item{ID: 4, Parent: 3}, item{ID: 1}, item{ID: 5}).
+		Build()
+	if err != nil {
+		t.Fatal(err)
+	}
+	children, ok := tr.Children(1)
+	if !ok || keys(children) != "3,2" || keys(tr.Roots()) != "1,5" {
+		t.Fatalf("unexpected order: %+v", tr.Roots())
+	}
+	leaf, ok := tr.Get(4)
+	if !ok || leaf.Depth != 2 || leaf.Parent == nil || *leaf.Parent != 3 {
+		t.Fatalf("unexpected leaf: %+v", leaf)
+	}
+}
+
+func TestValidateSkipsSorting(t *testing.T) {
+	b := testBuilder().SortFunc(func(item, item) int { t.Fatal("Validate invoked comparator"); return 0 })
+	if errs := b.Validate(); len(errs) != 0 {
+		t.Fatal(errs)
+	}
+}
+
+func TestEditsFollowChangedKeys(t *testing.T) {
+	b := testBuilder().
+		Update(4, func(v *item) { v.ID = 5 }).
+		Move(5, 3).
+		Remove(2).
+		Update(5, func(v *item) { v.Name = "moved" })
+	for range 2 {
+		tr, err := b.Build()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if n, ok := tr.Get(5); !ok || n.Parent == nil || *n.Parent != 3 || n.Value.Name != "moved" {
+			t.Fatalf("node = %+v", n)
+		}
+	}
+	if _, err := b.Update(2, func(*item) {}).Build(); !errors.Is(err, ErrKeyNotFound) {
+		t.Fatalf("removed key: %v", err)
+	}
+}
+
+func TestBatchEditsForgetRemovedDescendants(t *testing.T) {
+	_, err := testBuilder().Remove(2).Move(4, 3).Build()
+	if !errors.Is(err, ErrKeyNotFound) {
+		t.Fatalf("move removed descendant: %v", err)
+	}
+}
+
+func TestRemoveAfterMoveAndKeyReuse(t *testing.T) {
+	tr, err := testBuilder().
+		Remove(4).
+		Move(3, 2).
+		Update(3, func(v *item) { v.ID = 4 }).
+		Remove(2).
+		Build()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if root, ok := tr.Get(1); !ok || len(root.Children) != 0 {
+		t.Fatalf("remaining root = %+v", root)
+	}
+}
+
+func TestRemoveDuplicatesAndCycle(t *testing.T) {
+	tr, err := NewBuilder[item, int]().
+		KeyBy(func(v item) int { return v.ID }).
+		ParentBy(func(v item) (int, bool) { return v.Parent, v.Parent != 0 }).
+		Add(item{ID: 1, Parent: 2}, item{ID: 2, Parent: 1}, item{ID: 2}, item{ID: 3}).
+		Remove(1).Update(3, func(v *item) { v.Name = "kept" }).Build()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if roots := tr.Roots(); len(roots) != 1 || roots[0].Value.Name != "kept" {
+		t.Fatalf("roots = %+v", roots)
+	}
+}
+
+func TestUpdateResolvesTemporaryDuplicate(t *testing.T) {
+	tr, err := testBuilder().Update(3, func(v *item) { v.ID = 2 }).Update(2, func(v *item) { v.ID = 3 }).Build()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n, ok := tr.Get(3); !ok || n.Value.Name != "child b" {
+		t.Fatalf("changed wrong duplicate: %+v", n)
+	}
+}
+
+func TestRejectNaNKey(t *testing.T) {
+	b := NewBuilder[float64, float64]().KeyBy(func(v float64) float64 { return v }).Add(math.NaN())
+	if errs := b.Validate(); len(errs) != 1 || !errors.Is(errs[0], ErrInvalidInput) {
+		t.Fatalf("Validate() = %v", errs)
+	}
+	if _, err := b.Build(); !errors.Is(err, ErrInvalidInput) {
+		t.Fatalf("Build() error = %v", err)
+	}
 }

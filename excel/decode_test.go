@@ -2,7 +2,6 @@ package excel
 
 import (
 	"errors"
-	"reflect"
 	"strconv"
 	"strings"
 	"testing"
@@ -60,100 +59,71 @@ func TestReadAndDecodeError(t *testing.T) {
 	}
 }
 
+func testSheet(t *testing.T, cells map[string]string) *Sheet {
+	t.Helper()
+	f := excelize.NewFile()
+	defer func() { _ = f.Close() }()
+	for cell, value := range cells {
+		setCellValue(t, f, cell, value)
+	}
+	data, err := f.WriteToBuffer()
+	if err != nil {
+		t.Fatal(err)
+	}
+	wb, err := OpenReader(data)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { closeWorkbook(t, wb) })
+	return wb.Sheet("Sheet1")
+}
+
 func TestDecodeReportsFirstInvalidColumn(t *testing.T) {
 	type row struct {
 		Second int `excel:"B"`
 		First  int `excel:"A"`
 	}
-	f := excelize.NewFile()
-	defer func() { _ = f.Close() }()
-	setCellValue(t, f, "A1", "bad-a")
-	setCellValue(t, f, "B1", "bad-b")
-	data, err := f.WriteToBuffer()
-	if err != nil {
-		t.Fatal(err)
+	sheet := testSheet(t, map[string]string{"A1": "bad-a", "B1": "bad-b"})
+	_, err := Decode[row](sheet)
+	var cause *strconv.NumError
+	if !errors.Is(err, ErrDecode) || !errors.As(err, &cause) || cause.Num != "bad-a" {
+		t.Fatalf("Decode() error = %v, want the failure in column A", err)
 	}
-	bad, err := OpenReader(data)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer closeWorkbook(t, bad)
-	for range 32 {
-		_, err := Decode[row](bad.Sheet("Sheet1"))
-		var cause *strconv.NumError
-		if !errors.Is(err, ErrDecode) || !errors.As(err, &cause) || cause.Num != "bad-a" {
-			t.Fatalf("Decode() error = %v, want the failure in column A", err)
-		}
-	}
-}
-
-type allTypesRow struct {
-	S string  `excel:"A"`
-	B bool    `excel:"B"`
-	I int     `excel:"C"`
-	U uint16  `excel:"D"`
-	F float64 `excel:"E"`
 }
 
 func TestDecodePointerAndScalarTypes(t *testing.T) {
-	got, err := decodeRow[*allTypesRow]([]string{
-		"hello",
-		"true",
-		"-8",
-		"16",
-		"3.5",
+	type row struct {
+		S string  `excel:"A"`
+		B bool    `excel:"B"`
+		I int     `excel:"C"`
+		U uint16  `excel:"D"`
+		F float64 `excel:"E"`
+	}
+	sheet := testSheet(t, map[string]string{
+		"A1": "hello", "B1": "true", "C1": "-8", "D1": "16", "E1": "3.5",
+		"A2": "only-name", "B2": "", "C2": "0",
 	})
-	if err != nil {
-		t.Fatalf("decodeRow() error = %v", err)
+	got, err := Decode[*row](sheet)
+	if err != nil || len(got) != 2 || got[0] == nil || got[1] == nil {
+		t.Fatalf("Decode() = %v, %v", got, err)
 	}
-	want := &allTypesRow{
-		S: "hello",
-		B: true,
-		I: -8,
-		U: 16,
-		F: 3.5,
-	}
-	if !reflect.DeepEqual(got, want) {
-		t.Fatalf("decodeRow() = %+v, want %+v", got, want)
+	if *got[0] != (row{"hello", true, -8, 16, 3.5}) || *got[1] != (row{S: "only-name"}) {
+		t.Fatalf("rows = %+v, %+v", *got[0], *got[1])
 	}
 }
 
-func TestDecodeSkipsMissingAndEmptyCells(t *testing.T) {
-	got, err := decodeRow[allTypesRow]([]string{"only-name", ""})
-	if err != nil {
-		t.Fatalf("decodeRow() error = %v", err)
-	}
-	if got.S != "only-name" || got.B || got.I != 0 || got.U != 0 || got.F != 0 {
-		t.Fatalf("decodeRow() = %+v", got)
-	}
-}
-
-func TestDecodeInvalidTargetsAndTags(t *testing.T) {
-	if _, err := decodeRow[int]([]string{"1"}); !errors.Is(err, ErrInvalidInput) {
-		t.Fatalf("decodeRow[int]() error = %v", err)
-	}
-
-	type privateField struct {
-		name string `excel:"A"`
-	}
-	private := privateField{name: "x"}
-	_ = private.name
-	if _, err := decodeRow[privateField]([]string{"x"}); !errors.Is(err, ErrInvalidInput) {
-		t.Fatalf("decodeRow[privateField]() error = %v", err)
-	}
-
-	type invalidColumn struct {
-		Name string `excel:"A1"`
-	}
-	if _, err := decodeRow[invalidColumn]([]string{"x"}); !errors.Is(err, ErrInvalidInput) {
-		t.Fatalf("decodeRow[invalidColumn]() error = %v", err)
-	}
-
+func TestDecodeInvalidTargets(t *testing.T) {
 	type unsupported struct {
 		Value complex64 `excel:"A"`
 	}
-	if _, err := decodeRow[unsupported]([]string{"1"}); !errors.Is(err, ErrDecode) {
-		t.Fatalf("decodeRow[unsupported]() error = %v", err)
+	sheet := testSheet(t, map[string]string{"A1": "1"})
+	if _, err := Decode[struct {
+		name string `excel:"A"`
+	}](sheet); !errors.Is(err, ErrInvalidInput) {
+		t.Fatalf("private field: %v", err)
+	}
+	if _, err := Decode[unsupported](sheet); !errors.Is(err, ErrDecode) {
+		t.Fatalf("unsupported type: %v", err)
 	}
 }
 
@@ -165,22 +135,8 @@ func TestDecodeColumnTags(t *testing.T) {
 		AB string `excel:" ab "`
 	}
 
-	f := excelize.NewFile()
-	t.Cleanup(func() { _ = f.Close() })
-	for cell, value := range map[string]string{"A1": "a", "Z1": "z", "AA1": "aa", "AB1": "ab"} {
-		setCellValue(t, f, cell, value)
-	}
-	data, err := f.WriteToBuffer()
-	if err != nil {
-		t.Fatal(err)
-	}
-	wb, err := OpenReader(data)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer closeWorkbook(t, wb)
-
-	got, err := Decode[taggedRow](wb.Sheet("Sheet1"))
+	sheet := testSheet(t, map[string]string{"A1": "a", "Z1": "z", "AA1": "aa", "AB1": "ab"})
+	got, err := Decode[taggedRow](sheet)
 	if err != nil || len(got) != 1 {
 		t.Fatalf("Decode() = %v, %v", got, err)
 	}
@@ -208,7 +164,17 @@ func TestDecodeRejectsInvalidColumnTag(t *testing.T) {
 
 func assertInvalidTag[T any](t *testing.T) {
 	t.Helper()
-	if _, err := decodeRow[T]([]string{"x"}); !errors.Is(err, ErrInvalidInput) {
-		t.Fatalf("decodeRow() error = %v", err)
+	if _, err := Decode[T](testSheet(t, nil)); !errors.Is(err, ErrInvalidInput) {
+		t.Fatalf("Decode() error = %v", err)
+	}
+}
+
+func TestDecodeEmptySheetValidatesTarget(t *testing.T) {
+	sheet := testSheet(t, nil)
+	if _, err := Decode[int](sheet); !errors.Is(err, ErrInvalidInput) {
+		t.Fatalf("invalid target: %v", err)
+	}
+	if rows, err := Decode[Person](sheet); err != nil || len(rows) != 0 {
+		t.Fatalf("valid target: %v, %v", rows, err)
 	}
 }

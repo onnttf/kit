@@ -2,58 +2,73 @@ package dingtalk
 
 import (
 	"context"
+	"crypto/hmac"
+	"crypto/sha256"
+	"encoding/base64"
 	"encoding/json/v2"
 	"errors"
+	"fmt"
 	"io"
 	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
 )
 
-func TestSend(t *testing.T) {
-	var got map[string]any
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if err := json.UnmarshalRead(r.Body, &got); err != nil {
-			t.Fatalf("Decode() error = %v", err)
+func TestSendSignedMessage(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost || r.Header.Get("Content-Type") != "application/json" {
+			t.Error("expected a JSON POST")
 		}
-		_, _ = w.Write([]byte(`{"errcode":0,"errmsg":"ok"}`))
+		q := r.URL.Query()
+		stamp := q.Get("timestamp")
+		ms, err := strconv.ParseInt(stamp, 10, 64)
+		if err != nil || time.Since(time.UnixMilli(ms)).Abs() > time.Minute {
+			t.Error("expected current millisecond timestamp")
+		}
+		mac := hmac.New(sha256.New, []byte("secret"))
+		_, _ = io.WriteString(mac, stamp+"\nsecret")
+		if q.Get("access_token") != "test" || len(q["sign"]) != 1 || q.Get("sign") != base64.StdEncoding.EncodeToString(mac.Sum(nil)) {
+			t.Error("incorrect token or signature")
+		}
+		var msg struct {
+			Type string            `json:"msgtype"`
+			Text map[string]string `json:"text"`
+		}
+		if err := json.UnmarshalRead(r.Body, &msg); err != nil || msg.Type != "text" || msg.Text["content"] != "done" {
+			t.Errorf("unexpected request: %+v, %v", msg, err)
+		}
+		_, _ = io.WriteString(w, `{"errcode":0}`)
 	}))
-	defer srv.Close()
-
-	client := New(srv.URL)
+	defer server.Close()
+	client := New(server.URL+"?access_token=test&sign=old", WithSecret("secret"))
 	if err := client.Send(t.Context(), NewText("done")); err != nil {
-		t.Fatalf("Send() error = %v", err)
-	}
-	if got["msgtype"] != "text" {
-		t.Fatalf("payload = %v", got)
+		t.Fatal(err)
 	}
 }
 
-func TestSendErrors(t *testing.T) {
-	if err := New("").Send(t.Context(), NewText("x")); err == nil || !strings.Contains(err.Error(), "webhook is required") {
-		t.Fatalf("empty webhook error = %v", err)
+func TestInvalidInputDoesNotSend(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { t.Error("unexpected delivery") }))
+	defer server.Close()
+	if err := New("").Send(t.Context(), NewText("x")); err == nil {
+		t.Fatal("accepted empty webhook")
 	}
-
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		_, _ = w.Write([]byte(`{"errcode":1,"errmsg":"bad"}`))
-	}))
-	defer srv.Close()
-	var apiErr *APIError
-	err := New(srv.URL).Send(t.Context(), NewText("x"))
-	if !errors.As(err, &apiErr) || apiErr.ErrCode != 1 || apiErr.ErrMsg != "bad" {
-		t.Fatalf("rejected message error = %v", err)
+	for _, msg := range []Message{nil, (*Text)(nil), NewText("")} {
+		if err := New(server.URL).Send(t.Context(), msg); !errors.Is(err, ErrInvalidMessage) {
+			t.Fatalf("invalid message: %v", err)
+		}
 	}
 }
 
 func TestWebhookDiagnostics(t *testing.T) {
 	for _, tc := range []struct{ name, endpoint, secret string }{
-		{"parse", "http://bad host/?access_token=private-token", "secret"},
-		{"create", "http://bad host/?access_token=private-token", ""},
+		{"signed", "http://bad host/?access_token=private-token", "secret"},
+		{"unsigned", "http://bad host/?access_token=private-token", ""},
 		{"send", "http://127.0.0.1:1/?access_token=private-token", "secret"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -64,226 +79,130 @@ func TestWebhookDiagnostics(t *testing.T) {
 				t.Fatal("expected a sanitized failure")
 			}
 			if u, ok := errors.AsType[*url.Error](err); !ok || u.URL != "" {
-				t.Fatal("expected a URL error without a webhook")
+				t.Fatal("expected a URL error with the webhook removed")
 			}
 			if tc.name == "send" && !errors.Is(err, context.Canceled) {
 				t.Fatal("lost cancellation")
 			}
 		})
 	}
-	e := &APIError{ErrCode: 42, ErrMsg: "private-token"}
-	if e.Error() != "dingtalk: errcode=42" {
-		t.Fatal("unexpected API diagnostic")
+}
+
+func TestDisconnectedWebhook(t *testing.T) {
+	server := httptest.NewServer(http.NotFoundHandler())
+	server.Close()
+	err := New(server.URL+"?access_token=private-token", WithSecret("secret")).Send(t.Context(), NewText("test"))
+	if err == nil || strings.Contains(err.Error(), "private-token") || strings.Contains(err.Error(), "sign=") {
+		t.Fatal("expected a sanitized connection failure")
+	}
+	if _, ok := errors.AsType[*net.OpError](err); !ok {
+		t.Fatal("lost the network failure")
 	}
 }
 
-func TestNewCreatesIndependentClients(t *testing.T) {
-	first := New("https://example.com/a")
-	second := New("https://example.com/b")
-	if first.httpClient == second.httpClient {
-		t.Fatal("clients share an http.Client")
-	}
+type sensitiveError struct{}
 
-	configured := New("https://example.com/c", WithTimeout(time.Second))
-	if configured.httpClient == second.httpClient {
-		t.Fatal("WithTimeout reused the default client")
-	}
-	if configured.httpClient.Timeout != time.Second || second.httpClient.Timeout != defaultTimeout {
-		t.Fatalf("timeouts = %v and %v, want %v and %v", configured.httpClient.Timeout, second.httpClient.Timeout, time.Second, defaultTimeout)
-	}
+func (sensitiveError) Error() string { return "private-token" }
 
-	zero := New("https://example.com/d", WithTimeout(0))
-	if zero.httpClient.Timeout != defaultTimeout {
-		t.Fatalf("WithTimeout(0) timeout = %v, want %v", zero.httpClient.Timeout, defaultTimeout)
+func (sensitiveError) Format(s fmt.State, _ rune) {
+	_, _ = io.WriteString(s, "private-token")
+}
+
+func TestResponseReadPreservesCause(t *testing.T) {
+	r, w := io.Pipe()
+	defer func() { _ = r.Close() }()
+	cause := &sensitiveError{}
+	if err := w.CloseWithError(cause); err != nil {
+		t.Fatal(err)
+	}
+	err := checkResponse(r)
+	if !errors.Is(err, cause) || strings.Contains(err.Error(), "private-token") {
+		t.Fatal("expected a sanitized read failure with its cause")
 	}
 }
 
-func TestSignedEndpoint(t *testing.T) {
-	endpoint, err := New("https://example.com/hook?access_token=x", WithSecret("secret")).endpoint()
-	if err != nil {
-		t.Fatalf("endpoint() error = %v", err)
-	}
-	if !strings.Contains(endpoint, "timestamp=") || !strings.Contains(endpoint, "sign=") {
-		t.Fatalf("endpoint = %s", endpoint)
-	}
-}
-
-func TestSendRequestDetailsAndSignedURL(t *testing.T) {
-	var method, contentType string
-	var query url.Values
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		method = r.Method
-		contentType = r.Header.Get("Content-Type")
-		query = r.URL.Query()
-		_, _ = w.Write([]byte(`{"errcode":0,"errmsg":"ok"}`))
+func TestResponseReadFailure(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Length", "100")
+		_, _ = io.WriteString(w, "private-token")
 	}))
-	defer srv.Close()
-
-	client := New(
-		srv.URL+"?access_token=x",
-		WithSecret("secret"),
-		WithTimeout(time.Second),
-	)
-	if err := client.Send(t.Context(), NewText("done")); err != nil {
-		t.Fatalf("Send() error = %v", err)
-	}
-	if method != http.MethodPost || contentType != "application/json" {
-		t.Fatalf("request method/content-type = %q/%q", method, contentType)
-	}
-	if query.Get("access_token") != "x" || query.Get("timestamp") == "" || query.Get("sign") == "" {
-		t.Fatalf("signed query = %v", query)
+	defer server.Close()
+	err := New(server.URL).Send(t.Context(), NewText("test"))
+	if !errors.Is(err, io.ErrUnexpectedEOF) || strings.Contains(err.Error(), "private-token") {
+		t.Fatalf("truncated response: %v", err)
 	}
 }
 
-func TestSendErrorPaths(t *testing.T) {
-	t.Run("nil message", func(t *testing.T) {
-		if err := New("https://example.com").Send(t.Context(), nil); err == nil || !strings.Contains(err.Error(), "message is required") {
-			t.Fatalf("Send(nil) error = %v", err)
-		}
-	})
-
-	t.Run("payload error", func(t *testing.T) {
-		err := New("https://example.com").Send(t.Context(), failingMessage{})
-		if !errors.Is(err, ErrInvalidMessage) {
-			t.Fatalf("Send(payload error) = %v", err)
-		}
-	})
-
-	t.Run("http status", func(t *testing.T) {
-		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			http.Error(w, "no", http.StatusInternalServerError)
-		}))
-		defer srv.Close()
-		if err := New(srv.URL).Send(t.Context(), NewText("x")); err == nil || !strings.Contains(err.Error(), "unexpected response") {
-			t.Fatalf("Send(status) error = %v", err)
-		}
-	})
-
-	t.Run("invalid json response", func(t *testing.T) {
-		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			_, _ = w.Write([]byte(`not-json`))
-		}))
-		defer srv.Close()
-		err := New(srv.URL).Send(t.Context(), NewText("x"))
-		if err == nil || !strings.Contains(err.Error(), "decode response") {
-			t.Fatalf("Send(invalid json) error = %v", err)
-		}
-	})
-
-	t.Run("request failure", func(t *testing.T) {
-		ctx, cancel := context.WithCancel(t.Context())
-		cancel()
-		err := New("https://example.com").Send(ctx, NewText("x"))
-		var transportErr *url.Error
-		if !errors.Is(err, context.Canceled) || !errors.As(err, &transportErr) || !strings.Contains(err.Error(), "send request") {
-			t.Fatalf("Send(canceled) error = %v", err)
-		}
-	})
-
-	t.Run("response body read failure", func(t *testing.T) {
-		client := New("https://example.com", WithHTTPClient(&http.Client{
-			Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
-				return &http.Response{
-					StatusCode: http.StatusOK,
-					Status:     "200 OK",
-					Body:       io.NopCloser(errorReader{}),
-					Request:    req,
-				}, nil
-			}),
-		}))
-		err := client.Send(t.Context(), NewText("x"))
-		if err == nil || !strings.Contains(err.Error(), "read response") {
-			t.Fatalf("Send(read body failure) error = %v", err)
-		}
-	})
+func TestTimeout(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusOK)
+		w.(http.Flusher).Flush()
+		<-r.Context().Done()
+	}))
+	defer server.Close()
+	httpClient := server.Client()
+	client := New(server.URL, WithHTTPClient(httpClient), WithTimeout(100*time.Millisecond))
+	if err := client.Send(t.Context(), NewText("test")); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("timeout: %v", err)
+	}
+	if httpClient.Timeout != 0 {
+		t.Fatal("modified caller's HTTP client")
+	}
 }
 
-func TestSendResponseCodes(t *testing.T) {
-	for _, tt := range []struct {
-		name    string
-		body    string
-		code    int
-		wantErr bool
-	}{
-		{name: "numeric success", body: `{"errcode":0}`, code: 0},
-		{name: "numeric rejection", body: `{"errcode":410100,"errmsg":"rate limited"}`, code: 410100},
-		{name: "missing code", body: `{"errmsg":"ok"}`, wantErr: true},
-		{name: "null code", body: `{"errcode":null}`, wantErr: true},
-		{name: "null response", body: `null`, wantErr: true},
-		{name: "quoted code", body: `{"errcode":"0"}`, wantErr: true},
-		{name: "fractional code", body: `{"errcode":0.5}`, wantErr: true},
+func TestSendRejection(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = fmt.Fprintf(w, `{"errcode":410100,"errmsg":%q}`, r.URL.Query().Get("access_token"))
+	}))
+	defer server.Close()
+	err := New(server.URL+"?access_token=private-token").Send(t.Context(), NewText("test"))
+	api, ok := errors.AsType[*APIError](err)
+	if !ok || api.ErrCode != 410100 || api.ErrMsg != "private-token" {
+		t.Fatal("lost rejection details")
+	}
+	if err.Error() != "dingtalk: errcode=410100" {
+		t.Fatal("unexpected rejection diagnostic")
+	}
+}
+
+func TestInvalidResponse(t *testing.T) {
+	for name, body := range map[string]string{
+		"missing code":    `{"errmsg":"ok"}`,
+		"null code":       `{"errcode":null}`,
+		"null response":   `null`,
+		"quoted code":     `{"errcode":"0"}`,
+		"fractional code": `{"errcode":0.5}`,
+		"trailing JSON":   `{"errcode":0}` + strings.Repeat(" ", 4096) + `{"errcode":1}`,
 	} {
-		t.Run(tt.name, func(t *testing.T) {
-			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-				_, _ = io.WriteString(w, tt.body)
-			}))
-			defer srv.Close()
-
-			err := New(srv.URL).Send(t.Context(), NewText("test"))
-			var apiErr *APIError
-			switch {
-			case tt.wantErr:
-				if err == nil || errors.As(err, &apiErr) {
-					t.Fatalf("Send() error = %v, want a decode error", err)
-				}
-			case tt.code == 0:
-				if err != nil {
-					t.Fatalf("Send() error = %v", err)
-				}
-			default:
-				if !errors.As(err, &apiErr) || apiErr.ErrCode != tt.code || apiErr.ErrMsg != "rate limited" {
-					t.Fatalf("Send() error = %v, want API error %d", err, tt.code)
-				}
+		t.Run(name, func(t *testing.T) {
+			err := checkResponse(strings.NewReader(body))
+			if err == nil || !strings.Contains(err.Error(), "decode response") {
+				t.Fatalf("expected a decode error, got %v", err)
 			}
 		})
 	}
-}
-
-func TestSendValidatesFullResponse(t *testing.T) {
-	const success = `{"errcode":0,"errmsg":"ok"}`
-	padding := strings.Repeat(" ", 4096)
-	for _, tt := range []struct {
-		name string
-		body string
-		want string
-	}{
-		{"valid JSON", success + padding, ""},
-		{"trailing JSON", success + padding + `{"errcode":1}`, "decode response"},
-	} {
-		t.Run(tt.name, func(t *testing.T) {
-			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-				_, _ = io.WriteString(w, tt.body)
-			}))
-			defer srv.Close()
-
-			err := New(srv.URL).Send(t.Context(), NewText("test"))
-			if tt.want == "" {
-				if err != nil {
-					t.Fatalf("Send() error = %v", err)
-				}
-			} else if err == nil || !strings.Contains(err.Error(), tt.want) {
-				t.Fatalf("Send() error = %v, want %q", err, tt.want)
-			}
-		})
+	err := checkResponse(strings.NewReader(`{"errcode":"private-token"}`))
+	if _, ok := errors.AsType[*json.SemanticError](err); !ok || strings.Contains(err.Error(), "private-token") {
+		t.Fatal("expected a sanitized JSON error with its cause")
 	}
 }
 
-func TestSendRejectsOversizedResponse(t *testing.T) {
-	body := `{"errcode":0}` + strings.Repeat(" ", maxResponseBytes)
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		_, _ = io.WriteString(w, body)
-	}))
-	defer srv.Close()
-
-	err := New(srv.URL).Send(t.Context(), NewText("test"))
-	if err == nil || !strings.Contains(err.Error(), "limit_bytes") {
-		t.Fatalf("Send() error = %v, want the size limit", err)
+func TestResponseLimit(t *testing.T) {
+	const success = `{"errcode":0}`
+	body := success + strings.Repeat(" ", maxResponseBytes-len(success))
+	if err := checkResponse(strings.NewReader(body)); err != nil {
+		t.Fatalf("at limit: %v", err)
+	}
+	if err := checkResponse(strings.NewReader(body + " ")); err == nil || !strings.Contains(err.Error(), "limit_bytes") {
+		t.Fatalf("one byte over limit: %v", err)
 	}
 }
 
-func TestSendHTTPErrorHidesResponseBody(t *testing.T) {
+func TestSendNon2xxHidesResponseBody(t *testing.T) {
+	var attempts atomic.Int32
 	const marker = "synthetic-response-body"
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		attempts.Add(1)
 		http.Error(w, marker, http.StatusBadGateway)
 	}))
 	defer srv.Close()
@@ -293,8 +212,8 @@ func TestSendHTTPErrorHidesResponseBody(t *testing.T) {
 	if err == nil || errors.As(err, &apiErr) {
 		t.Fatalf("Send() error = %v, want an HTTP error", err)
 	}
-	if status, ok := errors.AsType[*HTTPError](err); !ok || status.StatusCode != http.StatusBadGateway {
-		t.Fatalf("expected a typed HTTP 502 error, got %v", err)
+	if attempts.Load() != 1 {
+		t.Fatal("unexpected retry")
 	}
 	if !strings.Contains(err.Error(), "502") {
 		t.Fatalf("Send() error = %v, want status code", err)
@@ -302,24 +221,6 @@ func TestSendHTTPErrorHidesResponseBody(t *testing.T) {
 	if strings.Contains(err.Error(), marker) {
 		t.Error("error contains the response body")
 	}
-}
-
-type failingMessage struct{}
-
-func (failingMessage) Payload() ([]byte, error) {
-	return nil, ErrInvalidMessage
-}
-
-type roundTripFunc func(*http.Request) (*http.Response, error)
-
-func (fn roundTripFunc) RoundTrip(req *http.Request) (*http.Response, error) {
-	return fn(req)
-}
-
-type errorReader struct{}
-
-func (errorReader) Read([]byte) (int, error) {
-	return 0, errors.New("read failed")
 }
 
 func TestDefaultConnectionReuse(t *testing.T) {
@@ -341,21 +242,5 @@ func TestDefaultConnectionReuse(t *testing.T) {
 	}
 	if got := opened.Load(); got != 1 {
 		t.Fatalf("opened %d connections, want 1", got)
-	}
-}
-
-func TestWebhookRejectsEchoedCredentials(t *testing.T) {
-	for _, body := range []string{
-		`{"errcode":1,"errmsg":"private-token"}`,
-		`{"errcode":"private-token"}`,
-	} {
-		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-			_, _ = io.WriteString(w, body)
-		}))
-		err := New(srv.URL+"?access_token=private-token").Send(t.Context(), NewText("test"))
-		srv.Close()
-		if err == nil || strings.Contains(err.Error(), "private-token") {
-			t.Fatal("expected a sanitized failure")
-		}
 	}
 }
