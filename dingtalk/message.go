@@ -1,9 +1,10 @@
 package dingtalk
 
 import (
-	"encoding/json"
+	"encoding/json/v2"
 	"errors"
 	"fmt"
+	"slices"
 )
 
 var ErrInvalidMessage = errors.New("dingtalk: invalid message")
@@ -29,10 +30,10 @@ func NewText(content string) *Text {
 
 func (m *Text) Payload() ([]byte, error) {
 	if m == nil {
-		return nil, fmt.Errorf("%w: nil text message", ErrInvalidMessage)
+		return nil, fmt.Errorf("%w: nil message", ErrInvalidMessage)
 	}
 	if m.Content == "" {
-		return nil, fmt.Errorf("%w: empty text content", ErrInvalidMessage)
+		return nil, fmt.Errorf("%w: empty content", ErrInvalidMessage)
 	}
 	return json.Marshal(struct {
 		MsgType string `json:"msgtype"`
@@ -61,10 +62,10 @@ func NewMarkdown(title, text string) *Markdown {
 
 func (m *Markdown) Payload() ([]byte, error) {
 	if m == nil {
-		return nil, fmt.Errorf("%w: nil markdown message", ErrInvalidMessage)
+		return nil, fmt.Errorf("%w: nil message", ErrInvalidMessage)
 	}
 	if m.Title == "" || m.Text == "" {
-		return nil, fmt.Errorf("%w: empty markdown field", ErrInvalidMessage)
+		return nil, fmt.Errorf("%w: empty title or text", ErrInvalidMessage)
 	}
 	return json.Marshal(struct {
 		MsgType  string `json:"msgtype"`
@@ -96,15 +97,21 @@ func NewLink(title, text, messageURL string) *Link {
 
 func (m *Link) Payload() ([]byte, error) {
 	if m == nil {
-		return nil, fmt.Errorf("%w: nil link message", ErrInvalidMessage)
+		return nil, fmt.Errorf("%w: nil message", ErrInvalidMessage)
 	}
 	if m.Title == "" || m.Text == "" || m.MessageURL == "" {
-		return nil, fmt.Errorf("%w: empty link field", ErrInvalidMessage)
+		return nil, fmt.Errorf("%w: empty title, text or url", ErrInvalidMessage)
+	}
+	type linkPayload struct {
+		Title      string `json:"title"`
+		Text       string `json:"text"`
+		MessageURL string `json:"messageUrl"`
+		PicURL     string `json:"picUrl"`
 	}
 	return json.Marshal(struct {
-		MsgType string `json:"msgtype"`
-		Link    Link   `json:"link"`
-	}{MsgType: "link", Link: *m})
+		MsgType string      `json:"msgtype"`
+		Link    linkPayload `json:"link"`
+	}{MsgType: "link", Link: linkPayload(*m)})
 }
 
 type ActionCardButton struct {
@@ -126,37 +133,37 @@ func NewSingleActionCard(title, text, singleTitle, singleURL string) *ActionCard
 }
 
 func NewMultiActionCard(title, text string, buttons []ActionCardButton) *ActionCard {
-	return &ActionCard{Title: title, Text: text, Buttons: append([]ActionCardButton(nil), buttons...)}
+	return &ActionCard{Title: title, Text: text, Buttons: slices.Clone(buttons)}
 }
 
 func (m *ActionCard) Payload() ([]byte, error) {
 	if m == nil {
-		return nil, fmt.Errorf("%w: nil action card message", ErrInvalidMessage)
+		return nil, fmt.Errorf("%w: nil message", ErrInvalidMessage)
 	}
 	if m.Title == "" || m.Text == "" {
-		return nil, fmt.Errorf("%w: empty action card field", ErrInvalidMessage)
+		return nil, fmt.Errorf("%w: empty title or text", ErrInvalidMessage)
 	}
 	hideAvatar := "0"
-	btnOrientation := "0"
+	btnOrientation := "1"
 	if m.ButtonVertical {
-		btnOrientation = "1"
+		btnOrientation = "0"
 	}
 	card := struct {
-		Title           string             `json:"title"`
-		Text            string             `json:"text"`
-		SingleTitle     string             `json:"singleTitle,omitempty"`
-		SingleURL       string             `json:"singleURL,omitempty"`
-		Buttons         []ActionCardButton `json:"btns,omitempty"`
-		HideAvatar      string             `json:"hideAvatar"`
-		ButtonOriention string             `json:"btnOrientation"`
+		Title             string             `json:"title"`
+		Text              string             `json:"text"`
+		SingleTitle       string             `json:"singleTitle,omitempty"`
+		SingleURL         string             `json:"singleURL,omitempty"`
+		Buttons           []ActionCardButton `json:"btns,omitempty"`
+		HideAvatar        string             `json:"hideAvatar"`
+		ButtonOrientation string             `json:"btnOrientation"`
 	}{
-		Title:           m.Title,
-		Text:            m.Text,
-		SingleTitle:     m.SingleTitle,
-		SingleURL:       m.SingleURL,
-		Buttons:         m.Buttons,
-		HideAvatar:      hideAvatar,
-		ButtonOriention: btnOrientation,
+		Title:             m.Title,
+		Text:              m.Text,
+		SingleTitle:       m.SingleTitle,
+		SingleURL:         m.SingleURL,
+		Buttons:           m.Buttons,
+		HideAvatar:        hideAvatar,
+		ButtonOrientation: btnOrientation,
 	}
 	return json.Marshal(struct {
 		MsgType    string `json:"msgtype"`
@@ -175,15 +182,15 @@ type FeedCard struct {
 }
 
 func NewFeedCard(links []FeedLink) *FeedCard {
-	return &FeedCard{Links: append([]FeedLink(nil), links...)}
+	return &FeedCard{Links: slices.Clone(links)}
 }
 
 func (m *FeedCard) Payload() ([]byte, error) {
 	if m == nil {
-		return nil, fmt.Errorf("%w: nil feed card message", ErrInvalidMessage)
+		return nil, fmt.Errorf("%w: nil message", ErrInvalidMessage)
 	}
 	if len(m.Links) == 0 {
-		return nil, fmt.Errorf("%w: empty feed links", ErrInvalidMessage)
+		return nil, fmt.Errorf("%w: no links", ErrInvalidMessage)
 	}
 	return json.Marshal(struct {
 		MsgType  string `json:"msgtype"`

@@ -21,6 +21,16 @@ func TestSetOperations(t *testing.T) {
 	}
 }
 
+func TestIntersectKeepsFirstInputOrder(t *testing.T) {
+	a := namedInts{3, 2, 3, 1, 2}
+	b := namedInts{1, 2, 1, 3}
+	got := Intersect(a, b)
+	want := namedInts{3, 2, 1}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("Intersect() = %v, want %v", got, want)
+	}
+}
+
 func TestCallbacks(t *testing.T) {
 	grouped, err := GroupBy([]string{"a", "bb"}, func(s string) int { return len(s) })
 	if err != nil {
@@ -46,10 +56,6 @@ func TestCallbacks(t *testing.T) {
 		t.Fatalf("ToMap() = %v", m)
 	}
 
-	v, ok, err := First([]int{1, 2, 3}, func(v int) bool { return v > 1 })
-	if err != nil || !ok || v != 2 {
-		t.Fatalf("First() = %d, %v, %v", v, ok, err)
-	}
 }
 
 func TestNilCallbacks(t *testing.T) {
@@ -61,9 +67,6 @@ func TestNilCallbacks(t *testing.T) {
 	}
 	if _, err := ToMap[int, int](nil, nil); !errors.Is(err, ErrNilCallback) {
 		t.Fatalf("ToMap(nil) error = %v", err)
-	}
-	if _, _, err := First([]int{1}, nil); !errors.Is(err, ErrNilCallback) {
-		t.Fatalf("First(nil) error = %v", err)
 	}
 }
 
@@ -85,7 +88,7 @@ func TestSetOperationsPreserveNamedSliceTypeAndHandleEmpty(t *testing.T) {
 	}
 }
 
-func TestGroupByToMapDuplicateKeysAndFirstNotFound(t *testing.T) {
+func TestGroupByAndToMapDuplicateKeys(t *testing.T) {
 	grouped, err := GroupBy([]string{"a", "b", "cc"}, func(s string) int { return len(s) })
 	if err != nil {
 		t.Fatalf("GroupBy() error = %v", err)
@@ -100,11 +103,6 @@ func TestGroupByToMapDuplicateKeysAndFirstNotFound(t *testing.T) {
 	}
 	if !reflect.DeepEqual(m, map[int]string{1: "b"}) {
 		t.Fatalf("ToMap(duplicate keys) = %v", m)
-	}
-
-	v, ok, err := First([]int{1, 2, 3}, func(v int) bool { return v > 9 })
-	if err != nil || ok || v != 0 {
-		t.Fatalf("First(not found) = %d, %v, %v", v, ok, err)
 	}
 }
 

@@ -7,10 +7,10 @@ import (
 
 var (
 	ErrInvalidInput  = errors.New("tree: invalid input")
-	ErrKeyNotSet     = errors.New("tree: key function is not set")
+	ErrKeyNotSet     = errors.New("tree: key function is required")
 	ErrDuplicateKey  = errors.New("tree: duplicate key")
 	ErrMissingParent = errors.New("tree: missing parent")
-	ErrCycle         = errors.New("tree: cycle detected")
+	ErrCycle         = errors.New("tree: cycle")
 	ErrKeyNotFound   = errors.New("tree: key not found")
 )
 
@@ -58,7 +58,7 @@ func (t *Tree[T, K]) Children(key K) ([]Node[T, K], bool) {
 
 func (t *Tree[T, K]) Walk(fn func(node Node[T, K], parent *Node[T, K]) bool) (bool, error) {
 	if fn == nil {
-		return false, fmt.Errorf("%w: nil walk function", ErrInvalidInput)
+		return false, fmt.Errorf("%w: walk function is nil", ErrInvalidInput)
 	}
 	if t == nil {
 		return true, nil
@@ -102,21 +102,18 @@ func newTree[T any, K comparable](roots []Node[T, K]) *Tree[T, K] {
 }
 
 func cloneNode[T any, K comparable](n *Node[T, K]) Node[T, K] {
-	if n == nil {
-		return Node[T, K]{}
+	var parent *K
+	if n.Parent != nil {
+		value := *n.Parent
+		parent = &value
 	}
-	out := Node[T, K]{
-		Key:    n.Key,
-		Value:  n.Value,
-		Depth:  n.Depth,
-		Parent: cloneKey(n.Parent),
+	return Node[T, K]{
+		Key:      n.Key,
+		Value:    n.Value,
+		Depth:    n.Depth,
+		Parent:   parent,
+		Children: cloneNodes(n.Children),
 	}
-	out.Children = make([]Node[T, K], len(n.Children))
-	for i := range n.Children {
-		child := cloneNode(&n.Children[i])
-		out.Children[i] = child
-	}
-	return out
 }
 
 func cloneNodes[T any, K comparable](nodes []Node[T, K]) []Node[T, K] {
@@ -125,12 +122,4 @@ func cloneNodes[T any, K comparable](nodes []Node[T, K]) []Node[T, K] {
 		out[i] = cloneNode(&nodes[i])
 	}
 	return out
-}
-
-func cloneKey[K comparable](p *K) *K {
-	if p == nil {
-		return nil
-	}
-	v := *p
-	return &v
 }

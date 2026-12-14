@@ -3,6 +3,7 @@ package fsm
 import (
 	"errors"
 	"fmt"
+	"slices"
 	"sync"
 )
 
@@ -38,7 +39,7 @@ func New[S comparable, E comparable](initial S, transitions []Transition[S, E]) 
 		}
 		index[key] = tr
 	}
-	list := append([]Transition[S, E](nil), transitions...)
+	list := slices.Clone(transitions)
 	return &Machine[S, E]{state: initial, transitions: index, list: list}, nil
 }
 
@@ -56,19 +57,26 @@ func (m *Machine[S, E]) Can(event E) bool {
 }
 
 func (m *Machine[S, E]) Apply(event E) (S, error) {
+	from, to, ok := m.apply(event)
+	if !ok {
+		return from, fmt.Errorf("%w: from=%v event=%v", ErrInvalidTransition, from, event)
+	}
+	return to, nil
+}
+
+func (m *Machine[S, E]) apply(event E) (from, to S, ok bool) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-
-	tr, ok := m.transitions[transitionKey[S, E]{from: m.state, event: event}]
-	if !ok {
-		return m.state, fmt.Errorf("%w: from=%v event=%v", ErrInvalidTransition, m.state, event)
+	from = m.state
+	tr, ok := m.transitions[transitionKey[S, E]{from: from, event: event}]
+	if ok {
+		m.state = tr.To
 	}
-	m.state = tr.To
-	return m.state, nil
+	return from, tr.To, ok
 }
 
 func (m *Machine[S, E]) Transitions() []Transition[S, E] {
 	m.mu.RLock()
 	defer m.mu.RUnlock()
-	return append([]Transition[S, E](nil), m.list...)
+	return slices.Clone(m.list)
 }

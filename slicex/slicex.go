@@ -38,17 +38,12 @@ func Intersect[S ~[]E, E comparable](a, b S) S {
 		inB[v] = struct{}{}
 	}
 
-	seen := make(map[E]struct{})
 	out := make(S, 0, min(len(a), len(b)))
 	for _, v := range a {
-		if _, ok := inB[v]; !ok {
-			continue
+		if _, ok := inB[v]; ok {
+			out = append(out, v)
+			delete(inB, v)
 		}
-		if _, ok := seen[v]; ok {
-			continue
-		}
-		seen[v] = struct{}{}
-		out = append(out, v)
 	}
 	return out
 }
@@ -110,18 +105,4 @@ func ToMap[T any, K comparable](s []T, key func(T) K) (map[K]T, error) {
 		out[key(v)] = v
 	}
 	return out, nil
-}
-
-func First[T any](s []T, keep func(T) bool) (T, bool, error) {
-	if keep == nil {
-		var zero T
-		return zero, false, ErrNilCallback
-	}
-	for _, v := range s {
-		if keep(v) {
-			return v, true, nil
-		}
-	}
-	var zero T
-	return zero, false, nil
 }

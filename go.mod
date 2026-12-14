@@ -1,6 +1,6 @@
 module github.com/onnttf/kit
 
-go 1.25.0
+go 1.27.0
 
 require github.com/xuri/excelize/v2 v2.10.1
 

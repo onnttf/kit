@@ -2,6 +2,7 @@ package fsm
 
 import (
 	"errors"
+	"strings"
 	"sync"
 	"testing"
 )
@@ -20,9 +21,36 @@ func TestMachine(t *testing.T) {
 	if got, err := m.Apply("submit"); err != nil || got != "review" {
 		t.Fatalf("Apply() = %q, %v", got, err)
 	}
-	if _, err := m.Apply("submit"); !errors.Is(err, ErrInvalidTransition) {
-		t.Fatalf("Apply(invalid) error = %v", err)
+	if got, err := m.Apply("submit"); !errors.Is(err, ErrInvalidTransition) || got != "review" || m.State() != "review" {
+		t.Fatalf("Apply(invalid) = %q, %v; state = %q", got, err, m.State())
 	}
+	if got, err := m.Apply("approve"); err != nil || got != "done" {
+		t.Fatalf("Apply(approve after invalid event) = %q, %v", got, err)
+	}
+}
+
+func TestInvalidEventCanFormatCurrentState(t *testing.T) {
+	state := &stateWithString{}
+	m, err := New[*stateWithString, string](state, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	state.read = m.State
+	got, err := m.Apply("unknown")
+	if got != state || !errors.Is(err, ErrInvalidTransition) || !strings.Contains(err.Error(), "from=idle") {
+		t.Fatalf("Apply() = %p, %v", got, err)
+	}
+}
+
+type stateWithString struct {
+	read func() *stateWithString
+}
+
+func (s *stateWithString) String() string {
+	if s.read() == s {
+		return "idle"
+	}
+	return "other"
 }
 
 func TestDuplicateTransition(t *testing.T) {
