@@ -75,7 +75,7 @@ func GroupBy[T any, K comparable](s []T, key func(T) K) (map[K][]T, error) {
 	if key == nil {
 		return nil, ErrNilCallback
 	}
-	out := make(map[K][]T)
+	out := make(map[K][]T, len(s))
 	for _, v := range s {
 		k := key(v)
 		out[k] = append(out[k], v)
