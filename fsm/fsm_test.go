@@ -37,20 +37,9 @@ func TestInvalidEventCanFormatCurrentState(t *testing.T) {
 	}
 	state.read = m.State
 	got, err := m.Apply("unknown")
-	if got != state || !errors.Is(err, ErrInvalidTransition) || !strings.Contains(err.Error(), "from=idle") {
+	if got != state || !errors.Is(err, ErrInvalidTransition) || !strings.Contains(err.Error(), `from="idle"`) {
 		t.Fatalf("Apply() = %p, %v", got, err)
 	}
-}
-
-type stateWithString struct {
-	read func() *stateWithString
-}
-
-func (s *stateWithString) String() string {
-	if s.read() == s {
-		return "idle"
-	}
-	return "other"
 }
 
 func TestDuplicateTransition(t *testing.T) {
@@ -151,5 +140,28 @@ func TestEmptyMachine(t *testing.T) {
 	}
 	if got := m.Transitions(); len(got) != 0 {
 		t.Fatalf("Transitions() = %#v", got)
+	}
+}
+
+type stateWithString struct {
+	read func() *stateWithString
+}
+
+func (s *stateWithString) String() string {
+	if s.read() == s {
+		return "idle"
+	}
+	return "other"
+}
+
+func TestTransitionDiagnostic(t *testing.T) {
+	type event string
+	m, err := New[string, event]("in progress", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = m.Apply("bad\nevent")
+	if !errors.Is(err, ErrInvalidTransition) || !strings.Contains(err.Error(), `from="in progress" event="bad\nevent"`) {
+		t.Fatalf("Apply() error = %v", err)
 	}
 }

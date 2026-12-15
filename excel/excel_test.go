@@ -1,10 +1,12 @@
 package excel
 
 import (
+	"encoding/xml"
 	"errors"
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 
@@ -19,7 +21,7 @@ func TestOpenRowsScanDecode(t *testing.T) {
 	}
 	defer closeWorkbook(t, wb)
 
-	if got := wb.Sheets(); !reflect.DeepEqual(got, []string{"Sheet1"}) {
+	if got := wb.Sheets(); !slices.Equal(got, []string{"Sheet1"}) {
 		t.Fatalf("Sheets() = %v", got)
 	}
 
@@ -38,7 +40,7 @@ func TestOpenRowsScanDecode(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("Scan() error = %v", err)
 	}
-	if !reflect.DeepEqual(seen, []int{1, 2}) {
+	if !slices.Equal(seen, []int{1, 2}) {
 		t.Fatalf("Scan indexes = %v", seen)
 	}
 
@@ -57,12 +59,15 @@ func TestOpenRowsScanDecode(t *testing.T) {
 	if got, err := Decode[duplicateColumn](wb.Sheet("Sheet1")); got != nil || !errors.Is(err, ErrInvalidInput) {
 		t.Fatalf("Decode[duplicateColumn]() = %v, %v", got, err)
 	}
-	if got, err := Decode[Person](wb.Sheet("Sheet1")); err != nil || !reflect.DeepEqual(got, people) {
+	if got, err := Decode[Person](wb.Sheet("Sheet1")); err != nil || !slices.Equal(got, people) {
 		t.Fatalf("Decode[Person]() after invalid tag = %v, %v", got, err)
 	}
 }
 
 func TestOpenReaderAndInvalidInput(t *testing.T) {
+	if _, err := OpenReader(nil); !errors.Is(err, ErrInvalidInput) {
+		t.Fatalf("OpenReader(nil) = %v", err)
+	}
 	path := createWorkbook(t)
 	file, err := os.Open(path)
 	if err != nil {
@@ -111,6 +116,40 @@ func TestOpenMissingFileAndBadWorkbook(t *testing.T) {
 	}
 }
 
+func TestTruncatedWorksheet(t *testing.T) {
+	f := excelize.NewFile()
+	t.Cleanup(func() { _ = f.Close() })
+	f.Sheet.Delete("xl/worksheets/sheet1.xml")
+	f.Pkg.Store("xl/worksheets/sheet1.xml", []byte(`<worksheet><sheetData><row r="1"><c r="A1"><v>1</v></c></row>`))
+	buf, err := f.WriteToBuffer()
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(t.TempDir(), "truncated.xlsx")
+	if err := os.WriteFile(path, buf.Bytes(), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	_, err = OpenReader(buf)
+	if _, ok := errors.AsType[*xml.SyntaxError](err); !ok {
+		t.Fatalf("OpenReader() error = %v", err)
+	}
+	_, err = Open(path)
+	if _, ok := errors.AsType[*xml.SyntaxError](err); !ok {
+		t.Fatalf("Open() error = %v", err)
+	}
+}
+
+func TestRowsPreservesGaps(t *testing.T) {
+	sheet := testSheet(t, map[string]string{"A2": "one", "A4": "two"})
+	rows, err := sheet.Rows()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(rows, [][]string{{}, {"one"}, {}, {"two"}}) {
+		t.Fatalf("Rows() = %#v", rows)
+	}
+}
+
 func createWorkbook(t *testing.T) string {
 	t.Helper()
 	f := excelize.NewFile()
@@ -119,7 +158,7 @@ func createWorkbook(t *testing.T) string {
 	setCellValue(t, f, "B1", 30)
 	setCellValue(t, f, "A2", "bob")
 	setCellValue(t, f, "B2", 40)
-	path := t.TempDir() + "/people.xlsx"
+	path := filepath.Join(t.TempDir(), "people.xlsx")
 	if err := f.SaveAs(path); err != nil {
 		t.Fatalf("SaveAs() error = %v", err)
 	}
@@ -144,5 +183,34 @@ func closeFile(t testing.TB, file *os.File) {
 	t.Helper()
 	if err := file.Close(); err != nil {
 		t.Fatalf("Close file error = %v", err)
+	}
+}
+
+func TestTrailingWorksheetData(t *testing.T) {
+	for _, suffix := range []string{"<row", "<worksheet/>", "garbage", "<!-- valid -->\n"} {
+		t.Run(suffix, func(t *testing.T) {
+			f := excelize.NewFile()
+			t.Cleanup(func() { _ = f.Close() })
+			const part = "xl/worksheets/sheet1.xml"
+			f.Sheet.Delete(part)
+			f.Pkg.Store(part, []byte("<worksheet><sheetData/></worksheet>"+suffix))
+			buf, err := f.WriteToBuffer()
+			if err != nil {
+				t.Fatal(err)
+			}
+			wb, err := OpenReader(buf)
+			if wb != nil {
+				defer closeWorkbook(t, wb)
+			}
+			if strings.HasPrefix(suffix, "<!--") {
+				if err != nil {
+					t.Fatal(err)
+				}
+				return
+			}
+			if wb != nil || err == nil || !strings.Contains(err.Error(), `part="xl/worksheets/sheet1.xml"`) {
+				t.Fatalf("OpenReader() returned workbook=%t, error=%v", wb != nil, err)
+			}
+		})
 	}
 }

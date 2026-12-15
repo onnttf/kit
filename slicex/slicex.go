@@ -1,6 +1,9 @@
 package slicex
 
-import "errors"
+import (
+	"errors"
+	"slices"
+)
 
 var ErrNilCallback = errors.New("slicex: callback is nil")
 
@@ -13,7 +16,7 @@ func Diff[S ~[]E, E comparable](a, b S) S {
 		return S{}
 	}
 	if len(b) == 0 {
-		return append(S{}, a...)
+		return slices.Clone(a)
 	}
 	exclude := make(map[E]struct{}, len(b))
 	for _, v := range b {
@@ -75,10 +78,21 @@ func GroupBy[T any, K comparable](s []T, key func(T) K) (map[K][]T, error) {
 	if key == nil {
 		return nil, ErrNilCallback
 	}
-	out := make(map[K][]T, len(s))
+	out := make(map[K][]T)
 	for _, v := range s {
 		k := key(v)
 		out[k] = append(out[k], v)
+	}
+	return out, nil
+}
+
+func ToMap[T any, K comparable](s []T, key func(T) K) (map[K]T, error) {
+	if key == nil {
+		return nil, ErrNilCallback
+	}
+	out := make(map[K]T, len(s))
+	for _, v := range s {
+		out[key(v)] = v
 	}
 	return out, nil
 }
@@ -97,15 +111,4 @@ func Partition[S ~[]E, E any](s S, keep func(E) bool) (yes S, no S, err error) {
 		}
 	}
 	return yes, no, nil
-}
-
-func ToMap[T any, K comparable](s []T, key func(T) K) (map[K]T, error) {
-	if key == nil {
-		return nil, ErrNilCallback
-	}
-	out := make(map[K]T, len(s))
-	for _, v := range s {
-		out[key(v)] = v
-	}
-	return out, nil
 }

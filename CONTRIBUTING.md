@@ -3,6 +3,15 @@
 Use the Go version specified in [go.mod](go.mod) or newer.
 Run checks from the repository root.
 
+## Library design
+
+Keep each package focused on its public contract. Validate and transform
+data only as that contract requires. Preserve caller-provided content and
+underlying errors. Leave logging, redaction, retries and alerts to callers.
+
+Use downstream code to check compatibility. Before adding an option, type
+or abstraction, identify the concrete problem it solves within the package.
+
 ## Verification
 
 For behavior changes, test the public API with real implementations and
@@ -65,10 +74,9 @@ a failure.
 - Prefix diagnostics with the package and operation or error category.
   Add relevant details as `key=value` and quote free-form string values.
 - Preserve useful causes with `%w`. Use `errors.Is` for error identity and
-  `errors.As` for typed details. Treat error text as diagnostic output, not
+  `errors.AsType` for typed details. Treat error text as diagnostic output, not
   a machine-readable format or a metric label.
-- Keep logging and redaction policy with the caller. Avoid repeating data
-  already supplied by the underlying error.
+- Avoid repeating data already supplied by the underlying error.
 
 ## Documentation
 

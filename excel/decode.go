@@ -12,15 +12,7 @@ import (
 	"github.com/xuri/excelize/v2"
 )
 
-const (
-	tagKey          = "excel"
-	maxColumnNumber = 16384
-)
-
-type fieldInfo struct {
-	index  int
-	column int
-}
+const tagKey = "excel"
 
 func Read[T any](path, sheet string) (result []T, err error) {
 	wb, err := Open(path)
@@ -32,7 +24,8 @@ func Read[T any](path, sheet string) (result []T, err error) {
 			err = errors.Join(err, closeErr)
 		}
 	}()
-	return Decode[T](wb.Sheet(sheet))
+	worksheet := wb.Sheet(sheet)
+	return Decode[T](worksheet)
 }
 
 func Decode[T any](s *Sheet) ([]T, error) {
@@ -42,7 +35,7 @@ func Decode[T any](s *Sheet) ([]T, error) {
 		typ = typ.Elem()
 	}
 	if typ.Kind() != reflect.Struct {
-		return nil, fmt.Errorf("%w: target is not a struct", ErrInvalidInput)
+		return nil, fmt.Errorf("%w: expected struct: type=%q", ErrInvalidInput, typ)
 	}
 	fields, err := buildFieldIndex(typ)
 	if err != nil {
@@ -74,6 +67,11 @@ func Decode[T any](s *Sheet) ([]T, error) {
 	return out, nil
 }
 
+type fieldInfo struct {
+	index  int
+	column int
+}
+
 func buildFieldIndex(typ reflect.Type) ([]fieldInfo, error) {
 	var fields []fieldInfo
 	seen := make(map[int]struct{})
@@ -84,16 +82,20 @@ func buildFieldIndex(typ reflect.Type) ([]fieldInfo, error) {
 			continue
 		}
 		if !field.IsExported() {
-			return nil, fmt.Errorf("%w: field=%q", ErrInvalidInput, field.Name)
+			return nil, fmt.Errorf("%w: unexported field=%q", ErrInvalidInput, field.Name)
 		}
-		number, err := excelize.ColumnNameToNumber(strings.TrimSpace(tag))
-		if err != nil || number < 1 || number > maxColumnNumber {
-			return nil, fmt.Errorf("%w: column=%q", ErrInvalidInput, tag)
+		column := strings.TrimSpace(tag)
+		number, err := excelize.ColumnNameToNumber(column)
+		if err != nil {
+			return nil, fmt.Errorf("%w: field=%q column=%q: %w", ErrInvalidInput, field.Name, tag, err)
+		}
+		if number < 1 || number > excelize.MaxColumns {
+			return nil, fmt.Errorf("%w: field=%q column=%q", ErrInvalidInput, field.Name, tag)
 		}
 		col := number - 1
 		if _, exists := seen[col]; exists {
 			name, _ := excelize.ColumnNumberToName(number)
-			return nil, fmt.Errorf("%w: duplicate column=%q", ErrInvalidInput, name)
+			return nil, fmt.Errorf("%w: duplicate column=%q field=%q", ErrInvalidInput, name, field.Name)
 		}
 		seen[col] = struct{}{}
 		fields = append(fields, fieldInfo{index: i, column: col})

@@ -8,7 +8,6 @@ import (
 	"io"
 	"io/fs"
 	"net/http"
-	"net/url"
 	"os"
 	"path/filepath"
 	"time"
@@ -20,7 +19,7 @@ const (
 )
 
 var (
-	ErrInvalidURL       = errors.New("download: invalid url")
+	ErrInvalidURL       = errors.New("download: invalid URL")
 	ErrInvalidPath      = errors.New("download: invalid path")
 	ErrUnexpectedStatus = errors.New("download: unexpected response")
 	ErrTooLarge         = errors.New("download: response too large")
@@ -89,14 +88,6 @@ func WithOverwrite(v bool) Option {
 	return func(c *Client) {
 		c.overwrite = v
 	}
-}
-
-func Bytes(ctx context.Context, rawURL string, opts ...Option) ([]byte, error) {
-	return New(opts...).Bytes(ctx, rawURL)
-}
-
-func File(ctx context.Context, rawURL, path string, opts ...Option) error {
-	return New(opts...).File(ctx, rawURL, path)
 }
 
 func (c *Client) Bytes(ctx context.Context, rawURL string) ([]byte, error) {
@@ -174,7 +165,7 @@ func (c *Client) File(ctx context.Context, rawURL, path string) (err error) {
 
 	if err := os.Link(tmpPath, path); err != nil {
 		if errors.Is(err, fs.ErrExist) {
-			return fmt.Errorf("%w: path=%q", ErrExists, path)
+			return fmt.Errorf("%w: %w", ErrExists, err)
 		}
 		return fmt.Errorf("download: link temp file: path=%q: %w", path, err)
 	}
@@ -187,10 +178,7 @@ func (c *Client) open(ctx context.Context, rawURL string) (*http.Response, error
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, rawURL, nil)
 	if err != nil {
-		if u, ok := err.(*url.Error); ok {
-			u.URL = ""
-		}
-		return nil, fmt.Errorf("%w%.0w", ErrInvalidURL, err)
+		return nil, fmt.Errorf("%w: %w", ErrInvalidURL, err)
 	}
 	if req.URL.Hostname() == "" {
 		return nil, fmt.Errorf("%w: missing host", ErrInvalidURL)
@@ -201,10 +189,7 @@ func (c *Client) open(ctx context.Context, rawURL string) (*http.Response, error
 	req.Header = c.headers.Clone()
 	resp, err := c.httpClient.Do(req)
 	if err != nil {
-		if u, ok := err.(*url.Error); ok {
-			u.URL = ""
-		}
-		return nil, fmt.Errorf("download: send request failed%.0w", err)
+		return nil, fmt.Errorf("download: send request: %w", err)
 	}
 	if resp.StatusCode < http.StatusOK || resp.StatusCode >= http.StatusMultipleChoices {
 		_, _ = io.CopyN(io.Discard, resp.Body, min(c.maxBytes, 4<<10))

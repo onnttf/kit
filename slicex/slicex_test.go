@@ -2,21 +2,22 @@ package slicex
 
 import (
 	"errors"
-	"reflect"
+	"maps"
+	"slices"
 	"testing"
 )
 
 func TestSetOperations(t *testing.T) {
-	if got := Unique([]int{1, 2, 1, 3, 2}); !reflect.DeepEqual(got, []int{1, 2, 3}) {
+	if got := Unique([]int{1, 2, 1, 3, 2}); !slices.Equal(got, []int{1, 2, 3}) {
 		t.Fatalf("Unique() = %v", got)
 	}
-	if got := Diff([]int{1, 2, 1, 3}, []int{2}); !reflect.DeepEqual(got, []int{1, 1, 3}) {
+	if got := Diff([]int{1, 2, 1, 3}, []int{2}); !slices.Equal(got, []int{1, 1, 3}) {
 		t.Fatalf("Diff() = %v", got)
 	}
-	if got := Intersect([]int{1, 2, 2, 3}, []int{2, 3}); !reflect.DeepEqual(got, []int{2, 3}) {
+	if got := Intersect([]int{1, 2, 2, 3}, []int{2, 3}); !slices.Equal(got, []int{2, 3}) {
 		t.Fatalf("Intersect() = %v", got)
 	}
-	if got := Union([]int{1, 2}, []int{2, 3}); !reflect.DeepEqual(got, []int{1, 2, 3}) {
+	if got := Union([]int{1, 2}, []int{2, 3}); !slices.Equal(got, []int{1, 2, 3}) {
 		t.Fatalf("Union() = %v", got)
 	}
 }
@@ -26,7 +27,7 @@ func TestIntersectKeepsFirstInputOrder(t *testing.T) {
 	b := namedInts{1, 2, 1, 3}
 	got := Intersect(a, b)
 	want := namedInts{3, 2, 1}
-	if !reflect.DeepEqual(got, want) {
+	if !slices.Equal(got, want) {
 		t.Fatalf("Intersect() = %v, want %v", got, want)
 	}
 }
@@ -36,7 +37,7 @@ func TestCallbacks(t *testing.T) {
 	if err != nil {
 		t.Fatalf("GroupBy() error = %v", err)
 	}
-	if !reflect.DeepEqual(grouped, map[int][]string{1: {"a"}, 2: {"bb"}}) {
+	if !maps.EqualFunc(grouped, map[int][]string{1: {"a"}, 2: {"bb"}}, slices.Equal[[]string]) {
 		t.Fatalf("GroupBy() = %v", grouped)
 	}
 
@@ -44,7 +45,7 @@ func TestCallbacks(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Partition() error = %v", err)
 	}
-	if !reflect.DeepEqual(yes, []int{1, 3}) || !reflect.DeepEqual(no, []int{2}) {
+	if !slices.Equal(yes, []int{1, 3}) || !slices.Equal(no, []int{2}) {
 		t.Fatalf("Partition() = %v, %v", yes, no)
 	}
 
@@ -52,7 +53,7 @@ func TestCallbacks(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ToMap() error = %v", err)
 	}
-	if !reflect.DeepEqual(m, map[int]string{1: "a", 2: "bb"}) {
+	if !maps.Equal(m, map[int]string{1: "a", 2: "bb"}) {
 		t.Fatalf("ToMap() = %v", m)
 	}
 }
@@ -92,7 +93,7 @@ func TestGroupByAndToMapDuplicateKeys(t *testing.T) {
 	if err != nil {
 		t.Fatalf("GroupBy() error = %v", err)
 	}
-	if !reflect.DeepEqual(grouped, map[int][]string{1: {"a", "b"}, 2: {"cc"}}) {
+	if !maps.EqualFunc(grouped, map[int][]string{1: {"a", "b"}, 2: {"cc"}}, slices.Equal[[]string]) {
 		t.Fatalf("GroupBy() = %v", grouped)
 	}
 
@@ -100,7 +101,7 @@ func TestGroupByAndToMapDuplicateKeys(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ToMap() error = %v", err)
 	}
-	if !reflect.DeepEqual(m, map[int]string{1: "b"}) {
+	if !maps.Equal(m, map[int]string{1: "b"}) {
 		t.Fatalf("ToMap(duplicate keys) = %v", m)
 	}
 }
@@ -149,7 +150,7 @@ func TestPartitionOrderAndAppend(t *testing.T) {
 	input := namedInts{1, 2, 3, 4, 5}
 	calls := 0
 	yes, no, err := Partition(input, func(v int) bool { calls++; return v%2 == 0 })
-	if err != nil || calls != len(input) || !reflect.DeepEqual(yes, namedInts{2, 4}) || !reflect.DeepEqual(no, namedInts{1, 3, 5}) {
+	if err != nil || calls != len(input) || !slices.Equal(yes, namedInts{2, 4}) || !slices.Equal(no, namedInts{1, 3, 5}) {
 		t.Fatalf("partition = %v, %v, %v", yes, no, err)
 	}
 	yes = append(yes, 6)
@@ -162,7 +163,7 @@ func TestPartitionOrderAndAppend(t *testing.T) {
 func TestDiffWithoutExclusionsCopiesInput(t *testing.T) {
 	input := []int{1, 1, 2}
 	got := Diff(input, nil)
-	if !reflect.DeepEqual(got, input) {
+	if !slices.Equal(got, input) {
 		t.Fatalf("Diff() = %v", got)
 	}
 	got[0] = 99

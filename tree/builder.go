@@ -1,6 +1,7 @@
 package tree
 
 import (
+	"errors"
 	"fmt"
 	"slices"
 )
@@ -11,22 +12,6 @@ type Builder[T any, K comparable] struct {
 	parentFunc func(T) (K, bool)
 	compare    func(a, b T) int
 	ops        []operation[T, K]
-}
-
-type builderItem[T any, K comparable] struct {
-	value     T
-	parent    K
-	hasParent bool
-	deleted   bool
-}
-
-type operation[T any, K comparable] func(*builderState[T, K]) error
-
-type builderState[T any, K comparable] struct {
-	items     []builderItem[T, K]
-	key       func(T) K
-	positions map[K]int
-	children  map[K][]K
 }
 
 func NewBuilder[T any, K comparable]() *Builder[T, K] {
@@ -55,7 +40,7 @@ func (b *Builder[T, K]) Add(items ...T) *Builder[T, K] {
 	return b
 }
 
-func (b *Builder[T, K]) Update(key K, fn func(*T)) *Builder[T, K] {
+func (b *Builder[T, K]) Update(key K, fn func(T) T) *Builder[T, K] {
 	b.ops = append(b.ops, updateOperation(key, fn))
 	return b
 }
@@ -68,21 +53,6 @@ func (b *Builder[T, K]) Remove(key K) *Builder[T, K] {
 func (b *Builder[T, K]) Move(key, parent K) *Builder[T, K] {
 	b.ops = append(b.ops, moveOperation[T](key, parent))
 	return b
-}
-
-func (b *Builder[T, K]) Validate() []error {
-	if b.keyFunc == nil {
-		return []error{ErrKeyNotSet}
-	}
-	state := b.state()
-	var errs []error
-	for _, op := range b.ops {
-		if err := op(&state); err != nil {
-			errs = append(errs, err)
-		}
-	}
-	_, _, validationErrs := state.validate()
-	return append(errs, validationErrs...)
 }
 
 func (b *Builder[T, K]) Clone() *Builder[T, K] {
@@ -100,17 +70,35 @@ func (b *Builder[T, K]) Build() (*Tree[T, K], error) {
 		return nil, ErrKeyNotSet
 	}
 	state := b.state()
+	var errs []error
 	for _, op := range b.ops {
 		if err := op(&state); err != nil {
-			return nil, err
+			errs = append(errs, err)
 		}
 	}
-	keys, items, errs := state.validate()
-	if len(errs) > 0 {
-		return nil, errs[0]
+	keys, items, validationErrs := state.validate()
+	errs = append(errs, validationErrs...)
+	if err := errors.Join(errs...); err != nil {
+		return nil, err
 	}
 	return buildTree(keys, items, b.compare), nil
 }
+
+type builderState[T any, K comparable] struct {
+	items     []builderItem[T, K]
+	key       func(T) K
+	positions map[K]int
+	children  map[K][]K
+}
+
+type builderItem[T any, K comparable] struct {
+	value     T
+	parent    K
+	hasParent bool
+	deleted   bool
+}
+
+type operation[T any, K comparable] func(*builderState[T, K]) error
 
 func (b *Builder[T, K]) state() builderState[T, K] {
 	items := slices.Clone(b.items)
@@ -132,16 +120,16 @@ func (b *Builder[T, K]) state() builderState[T, K] {
 	return state
 }
 
-func updateOperation[T any, K comparable](key K, fn func(*T)) operation[T, K] {
+func updateOperation[T any, K comparable](key K, fn func(T) T) operation[T, K] {
 	return func(state *builderState[T, K]) error {
 		if fn == nil {
-			return fmt.Errorf("%w: update function is nil", ErrInvalidInput)
+			return fmt.Errorf("%w: update function is nil: key=%q", ErrInvalidInput, fmt.Sprint(key))
 		}
 		idx := state.index(key)
 		if idx < 0 {
-			return fmt.Errorf("%w: key=%v", ErrKeyNotFound, key)
+			return fmt.Errorf("%w: operation=update key=%q", ErrKeyNotFound, fmt.Sprint(key))
 		}
-		fn(&state.items[idx].value)
+		state.items[idx].value = fn(state.items[idx].value)
 		if next := state.key(state.items[idx].value); next != key {
 			state.children = nil
 			if _, duplicate := state.positions[next]; duplicate {
@@ -158,7 +146,7 @@ func updateOperation[T any, K comparable](key K, fn func(*T)) operation[T, K] {
 func removeOperation[T any, K comparable](key K) operation[T, K] {
 	return func(state *builderState[T, K]) error {
 		if state.index(key) < 0 {
-			return fmt.Errorf("%w: key=%v", ErrKeyNotFound, key)
+			return fmt.Errorf("%w: operation=remove key=%q", ErrKeyNotFound, fmt.Sprint(key))
 		}
 
 		if state.children == nil {
@@ -194,13 +182,13 @@ func moveOperation[T any, K comparable](key, parent K) operation[T, K] {
 	return func(state *builderState[T, K]) error {
 		idx := state.index(key)
 		if idx < 0 {
-			return fmt.Errorf("%w: key=%v", ErrKeyNotFound, key)
+			return fmt.Errorf("%w: operation=move key=%q", ErrKeyNotFound, fmt.Sprint(key))
 		}
 		if key == parent {
-			return fmt.Errorf("%w: key=%v parent=%v", ErrCycle, key, parent)
+			return fmt.Errorf("%w: operation=move key=%q parent=%q", ErrCycle, fmt.Sprint(key), fmt.Sprint(parent))
 		}
 		if state.index(parent) < 0 {
-			return fmt.Errorf("%w: key=%v parent=%v", ErrMissingParent, key, parent)
+			return fmt.Errorf("%w: operation=move key=%q parent=%q", ErrMissingParent, fmt.Sprint(key), fmt.Sprint(parent))
 		}
 		state.children = nil
 		state.items[idx].parent = parent
@@ -249,11 +237,11 @@ func (s *builderState[T, K]) validate() ([]K, map[K]*builderItem[T, K], []error)
 		}
 		key := s.key(item.value)
 		if key != key {
-			errs = append(errs, fmt.Errorf("%w: key=%v contains NaN", ErrInvalidInput, key))
+			errs = append(errs, fmt.Errorf("%w: key=%q contains NaN", ErrInvalidInput, fmt.Sprint(key)))
 			continue
 		}
 		if _, ok := items[key]; ok {
-			errs = append(errs, fmt.Errorf("%w: key=%v", ErrDuplicateKey, key))
+			errs = append(errs, fmt.Errorf("%w: key=%q", ErrDuplicateKey, fmt.Sprint(key)))
 			continue
 		}
 		items[key] = item
@@ -261,11 +249,11 @@ func (s *builderState[T, K]) validate() ([]K, map[K]*builderItem[T, K], []error)
 	}
 	for _, key := range keys {
 		if item := items[key]; item.hasParent && items[item.parent] == nil {
-			errs = append(errs, fmt.Errorf("%w: key=%v parent=%v", ErrMissingParent, key, item.parent))
+			errs = append(errs, fmt.Errorf("%w: key=%q parent=%q", ErrMissingParent, fmt.Sprint(key), fmt.Sprint(item.parent)))
 		}
 	}
 	for _, key := range detectCycles(keys, items) {
-		errs = append(errs, fmt.Errorf("%w: key=%v parent=%v", ErrCycle, key, items[key].parent))
+		errs = append(errs, fmt.Errorf("%w: key=%q parent=%q", ErrCycle, fmt.Sprint(key), fmt.Sprint(items[key].parent)))
 	}
 	return keys, items, errs
 }

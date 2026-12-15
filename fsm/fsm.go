@@ -35,7 +35,7 @@ func New[S comparable, E comparable](initial S, transitions []Transition[S, E]) 
 	for _, tr := range transitions {
 		key := transitionKey[S, E]{from: tr.From, event: tr.Event}
 		if _, ok := index[key]; ok {
-			return nil, fmt.Errorf("%w: from=%v event=%v", ErrDuplicateTransition, tr.From, tr.Event)
+			return nil, fmt.Errorf("%w: from=%q event=%q", ErrDuplicateTransition, fmt.Sprint(tr.From), fmt.Sprint(tr.Event))
 		}
 		index[key] = tr.To
 	}
@@ -59,9 +59,13 @@ func (m *Machine[S, E]) Can(event E) bool {
 func (m *Machine[S, E]) Apply(event E) (S, error) {
 	state, ok := m.apply(event)
 	if !ok {
-		return state, fmt.Errorf("%w: from=%v event=%v", ErrInvalidTransition, state, event)
+		return state, fmt.Errorf("%w: from=%q event=%q", ErrInvalidTransition, fmt.Sprint(state), fmt.Sprint(event))
 	}
 	return state, nil
+}
+
+func (m *Machine[S, E]) Transitions() []Transition[S, E] {
+	return slices.Clone(m.list)
 }
 
 func (m *Machine[S, E]) apply(event E) (S, bool) {
@@ -72,8 +76,4 @@ func (m *Machine[S, E]) apply(event E) (S, bool) {
 		m.state = to
 	}
 	return m.state, ok
-}
-
-func (m *Machine[S, E]) Transitions() []Transition[S, E] {
-	return slices.Clone(m.list)
 }

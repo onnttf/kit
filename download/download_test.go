@@ -26,7 +26,7 @@ func TestBytes(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	got, err := Bytes(t.Context(), srv.URL, WithHeader("X-Test", "yes"))
+	got, err := New(WithHeader("X-Test", "yes")).Bytes(t.Context(), srv.URL)
 	if err != nil {
 		t.Fatalf("Bytes() error = %v", err)
 	}
@@ -36,7 +36,7 @@ func TestBytes(t *testing.T) {
 }
 
 func TestBytesErrors(t *testing.T) {
-	if _, err := Bytes(t.Context(), "ftp://example.com"); !errors.Is(err, ErrInvalidURL) {
+	if _, err := New().Bytes(t.Context(), "ftp://example.com"); !errors.Is(err, ErrInvalidURL) {
 		t.Fatalf("invalid url error = %v", err)
 	}
 
@@ -44,7 +44,7 @@ func TestBytesErrors(t *testing.T) {
 		_, _ = w.Write([]byte("too large"))
 	}))
 	defer srv.Close()
-	if _, err := Bytes(t.Context(), srv.URL, WithMaxBytes(2)); !errors.Is(err, ErrTooLarge) || !strings.Contains(err.Error(), "limit_bytes=2") {
+	if _, err := New(WithMaxBytes(2)).Bytes(t.Context(), srv.URL); !errors.Is(err, ErrTooLarge) || !strings.Contains(err.Error(), "limit_bytes=2") {
 		t.Fatalf("too large error = %v", err)
 	}
 }
@@ -56,7 +56,8 @@ func TestFile(t *testing.T) {
 	defer srv.Close()
 
 	path := filepath.Join(t.TempDir(), "nested", "out.txt")
-	if err := File(t.Context(), srv.URL, path); err != nil {
+	client := New()
+	if err := client.File(t.Context(), srv.URL, path); err != nil {
 		t.Fatalf("File() error = %v", err)
 	}
 	data, err := os.ReadFile(path)
@@ -66,10 +67,10 @@ func TestFile(t *testing.T) {
 	if string(data) != "file" {
 		t.Fatalf("file data = %q", data)
 	}
-	if err := File(t.Context(), srv.URL, path); !errors.Is(err, ErrExists) {
+	if err := client.File(t.Context(), srv.URL, path); !errors.Is(err, ErrExists) {
 		t.Fatalf("File(existing) error = %v", err)
 	}
-	if err := File(t.Context(), srv.URL, path, WithOverwrite(true)); err != nil {
+	if err := New(WithOverwrite(true)).File(t.Context(), srv.URL, path); err != nil {
 		t.Fatalf("File(overwrite) error = %v", err)
 	}
 }
@@ -94,7 +95,7 @@ func TestBytesDefaultOptionsAndInvalidURLs(t *testing.T) {
 
 	for _, rawURL := range []string{"", "://bad", "mailto:a@example.com", "http://", "http://:80/path"} {
 		t.Run(rawURL, func(t *testing.T) {
-			_, err := Bytes(t.Context(), rawURL)
+			_, err := New().Bytes(t.Context(), rawURL)
 			if !errors.Is(err, ErrInvalidURL) {
 				t.Fatalf("Bytes(%q) error = %v", rawURL, err)
 			}
@@ -107,13 +108,17 @@ func TestBytesStatusAndRequestFailure(t *testing.T) {
 		http.Error(w, strings.Repeat("x", 8192), http.StatusTeapot)
 	}))
 	defer srv.Close()
-	if _, err := Bytes(t.Context(), srv.URL); !errors.Is(err, ErrUnexpectedStatus) {
+	_, err := New().Bytes(t.Context(), srv.URL)
+	if !errors.Is(err, ErrUnexpectedStatus) || !strings.Contains(err.Error(), "status=418") {
 		t.Fatalf("Bytes(status) error = %v", err)
 	}
 
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
-	if _, err := Bytes(ctx, srv.URL+"?token=private-token"); !errors.Is(err, context.Canceled) || strings.Contains(err.Error(), "private-token") {
+	rawURL := srv.URL + "?token=private-token"
+	_, err = New().Bytes(ctx, rawURL)
+	cause, ok := errors.AsType[*url.Error](err)
+	if !ok || cause.URL != rawURL || !errors.Is(err, context.Canceled) || !strings.Contains(err.Error(), context.Canceled.Error()) || !strings.Contains(err.Error(), cause.Error()) {
 		t.Fatalf("Bytes(canceled) error = %v", err)
 	}
 }
@@ -124,7 +129,7 @@ func TestBytesAllowsSizeLimit(t *testing.T) {
 	}))
 	defer srv.Close()
 	for _, limit := range []int64{3, math.MaxInt64} {
-		got, err := Bytes(t.Context(), srv.URL, WithMaxBytes(limit))
+		got, err := New(WithMaxBytes(limit)).Bytes(t.Context(), srv.URL)
 		if err != nil || string(got) != "abc" {
 			t.Fatalf("limit %d: got %q, %v", limit, got, err)
 		}
@@ -143,7 +148,7 @@ func TestFileFailedOverwritePreservesOriginal(t *testing.T) {
 	if err := os.WriteFile(path, []byte("old"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if err := File(t.Context(), srv.URL, path, WithOverwrite(true), WithMaxBytes(3)); !errors.Is(err, ErrTooLarge) || !strings.Contains(err.Error(), "limit_bytes=3") {
+	if err := New(WithOverwrite(true), WithMaxBytes(3)).File(t.Context(), srv.URL, path); !errors.Is(err, ErrTooLarge) || !strings.Contains(err.Error(), "limit_bytes=3") {
 		t.Fatalf("File(over limit) error = %v", err)
 	}
 	data, err := os.ReadFile(path)
@@ -154,7 +159,7 @@ func TestFileFailedOverwritePreservesOriginal(t *testing.T) {
 	if err != nil || len(entries) != 1 {
 		t.Fatalf("destination directory entries = %v, %v", entries, err)
 	}
-	if err := File(t.Context(), srv.URL, path, WithOverwrite(true), WithMaxBytes(4)); err != nil {
+	if err := New(WithOverwrite(true), WithMaxBytes(4)).File(t.Context(), srv.URL, path); err != nil {
 		t.Fatalf("File(retry) error = %v", err)
 	}
 	data, err = os.ReadFile(path)
@@ -169,12 +174,12 @@ func TestFileEdgeCases(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	if err := File(t.Context(), srv.URL, ""); !errors.Is(err, ErrInvalidPath) {
+	if err := New().File(t.Context(), srv.URL, ""); !errors.Is(err, ErrInvalidPath) {
 		t.Fatalf("File(empty path) error = %v", err)
 	}
 
 	tooLarge := filepath.Join(t.TempDir(), "too-large.txt")
-	if err := File(t.Context(), srv.URL, tooLarge, WithMaxBytes(3)); !errors.Is(err, ErrTooLarge) {
+	if err := New(WithMaxBytes(3)).File(t.Context(), srv.URL, tooLarge); !errors.Is(err, ErrTooLarge) {
 		t.Fatalf("File(too large) error = %v", err)
 	}
 	if _, err := os.Stat(tooLarge); !errors.Is(err, fs.ErrNotExist) {
@@ -185,7 +190,7 @@ func TestFileEdgeCases(t *testing.T) {
 	if err := os.WriteFile(path, []byte("old"), 0o644); err != nil {
 		t.Fatalf("WriteFile(old) error = %v", err)
 	}
-	if err := File(t.Context(), srv.URL, path, WithOverwrite(true)); err != nil {
+	if err := New(WithOverwrite(true)).File(t.Context(), srv.URL, path); err != nil {
 		t.Fatalf("File(overwrite existing) error = %v", err)
 	}
 	data, err := os.ReadFile(path)
@@ -208,7 +213,7 @@ func TestFileOverwriteDoesNotReplaceDirectory(t *testing.T) {
 		t.Fatalf("Mkdir() error = %v", err)
 	}
 
-	if err := File(t.Context(), srv.URL, path, WithOverwrite(true)); err == nil {
+	if err := New(WithOverwrite(true)).File(t.Context(), srv.URL, path); err == nil {
 		t.Fatal("File(overwrite directory) error = nil")
 	}
 	info, err := os.Stat(path)
@@ -255,11 +260,11 @@ func TestDefaultConnectionReuse(t *testing.T) {
 	server.Start()
 	defer server.Close()
 	for range 2 {
-		if _, err := Bytes(t.Context(), server.URL); err != nil {
+		if _, err := New().Bytes(t.Context(), server.URL); err != nil {
 			t.Fatal(err)
 		}
 	}
-	if err := File(t.Context(), server.URL, filepath.Join(t.TempDir(), "file")); err != nil {
+	if err := New().File(t.Context(), server.URL, filepath.Join(t.TempDir(), "file")); err != nil {
 		t.Fatal(err)
 	}
 	if got := opened.Load(); got != 1 {
@@ -268,10 +273,11 @@ func TestDefaultConnectionReuse(t *testing.T) {
 }
 
 func TestInvalidURLPreservesCause(t *testing.T) {
-	_, err := Bytes(t.Context(), "http://bad host/?token=private-token")
-	var cause *url.Error
-	if !errors.Is(err, ErrInvalidURL) || !errors.As(err, &cause) || strings.Contains(err.Error(), "private-token") {
-		t.Fatal("expected a sanitized invalid URL error with the parse cause")
+	const rawURL = "http://bad host/?token=private-token"
+	_, err := New().Bytes(t.Context(), rawURL)
+	cause, ok := errors.AsType[*url.Error](err)
+	if !errors.Is(err, ErrInvalidURL) || !ok || cause.URL != rawURL || !strings.Contains(err.Error(), cause.Error()) {
+		t.Fatal("expected the original URL parse error")
 	}
 }
 
@@ -281,10 +287,10 @@ func TestSizeLimitWithoutContentLength(t *testing.T) {
 		_, _ = io.WriteString(w, "abc")
 	}))
 	defer srv.Close()
-	if _, err := Bytes(t.Context(), srv.URL, WithMaxBytes(2)); !errors.Is(err, ErrTooLarge) {
+	if _, err := New(WithMaxBytes(2)).Bytes(t.Context(), srv.URL); !errors.Is(err, ErrTooLarge) {
 		t.Fatalf("above limit: %v", err)
 	}
-	if got, err := Bytes(t.Context(), srv.URL, WithMaxBytes(3)); err != nil || string(got) != "abc" {
+	if got, err := New(WithMaxBytes(3)).Bytes(t.Context(), srv.URL); err != nil || string(got) != "abc" {
 		t.Fatalf("at limit: %q, %v", got, err)
 	}
 }
@@ -295,7 +301,29 @@ func TestOversizedHeaderRejectedBeforeReading(t *testing.T) {
 		w.WriteHeader(http.StatusOK)
 	}))
 	defer server.Close()
-	if _, err := Bytes(t.Context(), server.URL, WithMaxBytes(1024)); !errors.Is(err, ErrTooLarge) {
+	if _, err := New(WithMaxBytes(1024)).Bytes(t.Context(), server.URL); !errors.Is(err, ErrTooLarge) {
 		t.Fatalf("oversized header: %v", err)
+	}
+}
+
+func TestFileDestinationCreatedDuringDownload(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "out.txt")
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		if err := os.WriteFile(path, []byte("first"), 0o600); err != nil {
+			t.Error(err)
+		}
+		_, _ = io.WriteString(w, "second")
+	}))
+	t.Cleanup(server.Close)
+	err := New().File(t.Context(), server.URL, path)
+	link, ok := errors.AsType[*os.LinkError](err)
+	if !errors.Is(err, ErrExists) || !errors.Is(err, fs.ErrExist) || !ok || link.New != path {
+		t.Fatalf("File() error = %v", err)
+	}
+	if data, err := os.ReadFile(path); err != nil || string(data) != "first" {
+		t.Fatalf("destination = %q, %v", data, err)
+	}
+	if _, err := os.Stat(link.Old); !errors.Is(err, fs.ErrNotExist) {
+		t.Fatalf("temporary file: %v", err)
 	}
 }

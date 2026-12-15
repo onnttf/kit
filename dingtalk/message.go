@@ -19,18 +19,6 @@ type At struct {
 	All     bool     `json:"isAtAll,omitzero"`
 }
 
-func (a At) empty() bool {
-	return len(a.Mobiles) == 0 && len(a.UserIDs) == 0 && !a.All
-}
-
-func payload(kind string, body any, at At) ([]byte, error) {
-	msg := map[string]any{"msgtype": kind, kind: body}
-	if !at.empty() {
-		msg["at"] = at
-	}
-	return json.Marshal(msg)
-}
-
 type Text struct {
 	Content string
 	At      At
@@ -133,9 +121,9 @@ func (m *ActionCard) Payload() ([]byte, error) {
 	case m.SingleTitle != "" || m.SingleURL != "":
 		return nil, fmt.Errorf("%w: conflicting action card buttons", ErrInvalidMessage)
 	default:
-		for _, button := range m.Buttons {
+		for i, button := range m.Buttons {
 			if button.Title == "" || button.ActionURL == "" {
-				return nil, fmt.Errorf("%w: button requires title and URL", ErrInvalidMessage)
+				return nil, fmt.Errorf("%w: button requires title and URL: index=%d", ErrInvalidMessage, i)
 			}
 		}
 		card["btns"] = m.Buttons
@@ -162,4 +150,20 @@ func (m *FeedCard) Payload() ([]byte, error) {
 		return nil, fmt.Errorf("%w: feed card requires links", ErrInvalidMessage)
 	}
 	return payload("feedCard", map[string][]FeedLink{"links": m.Links}, At{})
+}
+
+func payload(kind string, body any, at At) ([]byte, error) {
+	msg := map[string]any{"msgtype": kind, kind: body}
+	if !at.empty() {
+		msg["at"] = at
+	}
+	data, err := json.Marshal(msg)
+	if err != nil {
+		return nil, fmt.Errorf("%w: encode message failed: type=%q: %w", ErrInvalidMessage, kind, err)
+	}
+	return data, nil
+}
+
+func (a At) empty() bool {
+	return len(a.Mobiles) == 0 && len(a.UserIDs) == 0 && !a.All
 }

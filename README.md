@@ -12,6 +12,7 @@ under `github.com/onnttf/kit`. See [go.mod](go.mod) for the Go requirement.
 | [dingtalk](dingtalk/) | Build and send DingTalk robot messages. |
 | [download](download/) | Download HTTP resources to memory or disk. |
 | [excel](excel/) | Read spreadsheets and decode rows into Go structs. |
+| [telegram](telegram/) | Send rich messages through the Telegram Bot API. |
 
 ### State management
 

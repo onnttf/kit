@@ -1,9 +1,11 @@
 package dingtalk
 
 import (
+	"encoding/json/jsontext"
 	"encoding/json/v2"
 	"errors"
 	"reflect"
+	"strings"
 	"testing"
 )
 
@@ -117,5 +119,13 @@ func TestConstructorsCopySlices(t *testing.T) {
 	links[0].Title = "new"
 	if feed.Links[0].Title != "old" {
 		t.Fatalf("NewFeedCard did not copy links: %+v", feed.Links)
+	}
+}
+
+func TestInvalidEncoding(t *testing.T) {
+	body, err := NewText("private-token\xff").Payload()
+	_, typed := errors.AsType[*jsontext.SyntacticError](err)
+	if body != nil || !errors.Is(err, ErrInvalidMessage) || !typed || strings.Contains(err.Error(), "private-token") {
+		t.Fatalf("Payload() = %q, %v", body, err)
 	}
 }

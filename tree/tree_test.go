@@ -117,14 +117,6 @@ func TestTreeConcurrentReaders(t *testing.T) {
 	wg.Wait()
 }
 
-func keys(nodes []Node[item, int]) string {
-	parts := make([]string, 0, len(nodes))
-	for _, n := range nodes {
-		parts = append(parts, strconv.Itoa(n.Key))
-	}
-	return strings.Join(parts, ",")
-}
-
 func TestWalkStopsWhenCallbackReturnsFalse(t *testing.T) {
 	tr, err := testBuilder().Build()
 	if err != nil {
@@ -182,4 +174,12 @@ func TestWalkIsolatesFullSnapshots(t *testing.T) {
 	if root, ok := tr.Get(1); !ok || root.Children[1].Children[0].Key != 4 || *root.Children[0].Parent != 1 {
 		t.Fatal("callback changed tree")
 	}
+}
+
+func keys(nodes []Node[item, int]) string {
+	parts := make([]string, 0, len(nodes))
+	for _, n := range nodes {
+		parts = append(parts, strconv.Itoa(n.Key))
+	}
+	return strings.Join(parts, ",")
 }

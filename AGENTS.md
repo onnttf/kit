@@ -4,6 +4,8 @@
   unstaged and untracked files. Preserve unrelated work.
 - Read the affected package, its tests and callers. Preserve public behavior
   outside the requested change and explain any compatibility impact.
+- Apply the [library design principles](CONTRIBUTING.md#library-design)
+  when designing, implementing and reviewing changes.
 - Prefer the standard library. Keep dependencies explicit and changes local
   to the package that owns the behavior.
 - Write code and documentation in English. Preserve Chinese localization,
