@@ -30,3 +30,9 @@ builder.Update(1, func(v *Item) *Item {
     return &next
 })
 ```
+
+## Verification
+
+Use the [builder tests](builder_test.go) to check callback replay, edit
+order and joined errors. The [query tests](tree_test.go) cover concurrent
+readers, independent snapshots and early termination of traversal.

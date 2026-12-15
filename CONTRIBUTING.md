@@ -12,19 +12,72 @@ underlying errors. Leave logging, redaction, retries and alerts to callers.
 Use downstream code to check compatibility. Before adding an option, type
 or abstraction, identify the concrete problem it solves within the package.
 
+Prefer the standard library. Keep dependencies explicit and changes local
+to the package that owns the behavior. Set defaults at public entry points.
+
+## Go style
+
+Use the Go standard library as a reference for naming and control flow.
+Choose short names in small scopes and name longer-lived values by their
+role. Follow established capitalization for initialisms and keep receiver
+names consistent within a type. Use early returns. Name intermediate
+values when they clarify construction, ownership or cleanup. Return a
+call's results directly when no further handling is needed. Extract helpers
+when they clarify responsibilities or remove meaningful duplication.
+
+## Errors
+
+Preserve error identity for callers and include enough context to diagnose
+a failure.
+
+- Prefix diagnostics with the package and operation or error category.
+  Add relevant details as `key=value` and quote free-form string values.
+- Preserve useful causes with `%w`. Use `errors.Is` for error identity and
+  `errors.AsType` for typed details. Treat error text as diagnostic output, not
+  a machine-readable format or a metric label.
+- Avoid repeating data already supplied by the underlying error.
+
+## Documentation
+
+Keep one authoritative description of each rule. Link to it from other pages.
+
+| Reader's question | Update |
+| --- | --- |
+| Which package should I use and how do I check it? | [Package index](README.md#packages) |
+| What does a caller observe? | The package's README, examples and tests |
+| Which design rules and checks apply across packages? | This guide |
+| How should an agent navigate this repository? | [AGENTS.md](AGENTS.md) |
+
+When a contract changes, update its examples and tests together. Describe
+any compatibility impact and what callers can safely repeat after failure.
+Keep package-specific details with the package. Link new packages and
+their checks from the index.
+
 ## Verification
 
-For behavior changes, test the public API with real implementations and
-isolated resources. Check the error, what changed before it occurred, and
-whether a retry is safe. Where applicable, verify the final state and absence
-of duplicate effects. Reproduce bugs with a regression test before fixing them.
+Combine the applicable rows. For documentation-only edits, start with
+[documentation checks](#documentation-checks).
 
-Start with the affected package and its tests. For package-specific checks,
-follow the [package index](README.md#packages).
+| Change | Checks |
+| --- | --- |
+| Go code, tests or dependencies | [Go checks](#go-changes) |
+| Observable behavior | [Behavior checks](#behavior-changes) and [downstream compatibility](#downstream-compatibility) |
+| Markdown | [Documentation checks](#documentation-checks) |
+| Agent guidance | [Documentation checks](#documentation-checks) and [instruction checks](#agent-instructions) |
+
+### Behavior changes
+
+Reproduce bugs with a failing regression test before fixing them. Exercise
+the public API using real implementations and isolated resources. Do not
+use mocks. Follow the [package checks](README.md#packages) for success,
+failure and recovery. Check returned values, error identity and any partial
+effects before retrying. Verify the final state and absence of duplicate
+effects. Clean up resources created by the test.
 
 ### Go changes
 
-Run the following checks. Expect no paths from `gofmt`.
+Test the affected package first, then run the full suite.
+Expect no paths from `gofmt`.
 
 ```sh
 gofmt -l .
@@ -42,49 +95,40 @@ published version resolution.
 
 ### Documentation checks
 
-Verify links, anchors, commands and examples.
-When agent instructions change, check which instructions load from the
-repository root and from the affected directories.
+Verify relative links, heading anchors and references to moved content.
+Check commands and examples against the current code. Use isolated
+fixtures for examples with side effects.
 
 ```sh
 markdownlint-cli2 '**/*.md' '!vendor/**' '!node_modules/**'
 ```
 
-Review the final diff and any new files. Rerun affected checks after fixes.
+### Agent instructions
+
+Check the root and each affected directory. Inspect local overrides and
+confirm that the intended instructions load. With Codex and jq installed,
+run this from the module root and again from each target directory.
+The check prints `true` when the root guide appears exactly once.
+
+```sh
+guide="$(git rev-parse --show-toplevel)/AGENTS.md"
+codex debug prompt-input | jq -es --rawfile guide "$guide" '
+  ($guide | rtrimstr("\n")) as $text |
+  length == 1 and ($text | length > 0) and
+  ([.. | strings | indices($text) | length] | add == 1)'
+```
+
+Trace a representative change through the instructions. Check that it
+leads to the owning package, the relevant rules and the required checks.
+
+### Final review
+
+Review staged and unstaged changes. Inspect untracked files separately
+because diff checks skip them.
 
 ```sh
 git status --short
 git diff --check
 git diff --cached --check
+git ls-files --others --exclude-standard
 ```
-
-## Go style
-
-Use the Go standard library as a reference for naming and control flow.
-Choose short names in small scopes and name longer-lived values by their
-role. Follow established capitalization for initialisms and keep receiver
-names consistent within a type. Keep control flow direct and extract helpers
-only when they clarify responsibilities or remove meaningful duplication.
-
-## Errors
-
-Preserve error identity for callers and include enough context to diagnose
-a failure.
-
-- Prefix diagnostics with the package and operation or error category.
-  Add relevant details as `key=value` and quote free-form string values.
-- Preserve useful causes with `%w`. Use `errors.Is` for error identity and
-  `errors.AsType` for typed details. Treat error text as diagnostic output, not
-  a machine-readable format or a metric label.
-- Avoid repeating data already supplied by the underlying error.
-
-## Documentation
-
-Keep one authoritative description for each rule and link to it from other
-pages. Place guidance according to what would make it change:
-
-- Use the root [README](README.md) to introduce the module and index packages.
-- Keep repository-wide instructions in [AGENTS.md](AGENTS.md) and shared
-  contribution and verification procedures here.
-- Keep caller-visible behavior, examples and package-specific checks with
-  the package that owns them.
